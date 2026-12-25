@@ -1,0 +1,37 @@
+[package]
+name = "casement"
+version = "0.1.0"
+edition = "2024"
+description = "A Linux terminal emulator with the Windows Terminal experience: settings.json, settings UI, tabs, panes and a command palette"
+license = "MIT"
+repository = "https://github.com/davidhfrankelcodes/casement"
+readme = "README.md"
+keywords = ["terminal", "emulator", "wayland", "x11", "linux"]
+categories = ["command-line-utilities"]
+publish = false
+
+[dependencies]
+alacritty_terminal = "0.26"
+eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
+winit = "0.30"
+cosmic-text = "0.19"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+jsonc-parser = { version = "0.34", features = ["cst", "serde"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+notify = "8"
+uuid = { version = "1", features = ["v4", "v5"] }
+open = "5"
+libc = "0.2"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }
+tempfile = "3"
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+[profile.release]
+lto = "thin"

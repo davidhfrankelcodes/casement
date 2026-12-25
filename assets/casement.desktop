@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Casement
+GenericName=Terminal
+Comment=A terminal with tabs, panes and a settings.json
+Exec=casement
+Icon=casement
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;commandline;
+StartupWMClass=casement
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=casement -w new

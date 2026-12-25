@@ -1,0 +1,142 @@
+//! Finding and talking to other Casement windows, for `-w` and `windowingBehavior`.
+//! Each window is a process that owns a socket and a small info file next to it.
+
+use crate::actions::Action;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("CASEMENT_CONFIG_DIR") {
+        return PathBuf::from(d).join("run");
+    }
+    match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(d) => PathBuf::from(d).join("casement"),
+        None => crate::settings::state_dir().join("run"),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Window {
+    pub id: u64,
+    pub name: String,
+    focused: u64,
+    sock: PathBuf,
+}
+
+/// Live windows, most recently focused first. Leftovers from crashes are cleaned up.
+pub fn windows() -> Vec<Window> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir()).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let sock = p.with_extension("sock");
+        if UnixStream::connect(&sock).is_err() {
+            let _ = std::fs::remove_file(&p);
+            let _ = std::fs::remove_file(&sock);
+            continue;
+        }
+        let Some(v) = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { continue };
+        out.push(Window {
+            id: v["id"].as_u64().unwrap_or(0),
+            name: v["name"].as_str().unwrap_or("").into(),
+            focused: v["focused"].as_u64().unwrap_or(0),
+            sock,
+        });
+    }
+    out.sort_by_key(|w| std::cmp::Reverse(w.focused));
+    out
+}
+
+pub enum Target {
+    Existing(Window),
+    /// Open a new window, with this name if one was asked for.
+    New(String),
+}
+
+/// What `-w <spec>` refers to.
+pub fn resolve(spec: &str, windows: &[Window]) -> Target {
+    match spec {
+        "new" | "-1" => Target::New(String::new()),
+        "0" | "last" => windows.first().cloned().map_or(Target::New(String::new()), Target::Existing),
+        s => match windows.iter().find(|w| s.parse() == Ok(w.id) || w.name == s) {
+            Some(w) => Target::Existing(w.clone()),
+            None => Target::New(if s.parse::<i64>().is_ok() { String::new() } else { s.into() }),
+        },
+    }
+}
+
+pub fn send(w: &Window, actions: &[Action]) -> std::io::Result<()> {
+    let mut s = UnixStream::connect(&w.sock)?;
+    s.set_read_timeout(Some(Duration::from_secs(2)))?;
+    writeln!(s, "{}", Value::Array(actions.iter().map(Action::to_json).collect()))?;
+    let mut ack = String::new();
+    BufReader::new(s).read_line(&mut ack)?;
+    if ack.trim() == "ok" { Ok(()) } else { Err(std::io::Error::other(ack.trim().to_string())) }
+}
+
+pub struct Server {
+    pub id: u64,
+    pub name: String,
+    base: PathBuf,
+    pub inbox: Arc<Mutex<Vec<Vec<Action>>>>,
+}
+
+impl Server {
+    pub fn start(name: String, wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
+        let d = dir();
+        std::fs::create_dir_all(&d)?;
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
+        let taken = windows();
+        let id = (1..).find(|i| !taken.iter().any(|w| w.id == *i)).unwrap();
+        let base = d.join(std::process::id().to_string());
+        let sock = base.with_extension("sock");
+        let _ = std::fs::remove_file(&sock);
+        let l = UnixListener::bind(&sock)?;
+        let inbox: Arc<Mutex<Vec<Vec<Action>>>> = Default::default();
+        let queue = inbox.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut line = String::new();
+                let Ok(mut out) = s.try_clone() else { continue };
+                if BufReader::new(s).read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let parsed = serde_json::from_str::<Vec<Value>>(&line)
+                    .map_err(|e| e.to_string())
+                    .and_then(|v| v.iter().map(Action::from_json).collect::<Result<Vec<_>, _>>());
+                let _ = match parsed {
+                    Ok(a) => {
+                        queue.lock().unwrap().push(a);
+                        wake();
+                        writeln!(out, "ok")
+                    }
+                    Err(e) => writeln!(out, "{e}"),
+                };
+            }
+        });
+        let s = Server { id, name, base, inbox };
+        s.announce();
+        Ok(s)
+    }
+
+    /// Record our name, and that we're the most recently used window.
+    pub fn announce(&self) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let _ = std::fs::write(self.base.with_extension("json"), json!({ "id": self.id, "name": self.name, "focused": now }).to_string());
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.base.with_extension("json"));
+        let _ = std::fs::remove_file(self.base.with_extension("sock"));
+    }
+}

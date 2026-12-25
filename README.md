@@ -1,0 +1,103 @@
+# Casement
+
+[![CI](https://github.com/davidhfrankelcodes/casement/actions/workflows/ci.yml/badge.svg)](https://github.com/davidhfrankelcodes/casement/actions/workflows/ci.yml)
+
+A Linux terminal emulator that works like Windows Terminal: a layered
+`settings.json`, a settings tab that edits it, profiles, tabs, panes and a
+command palette. Written in Rust. Independent, and not affiliated with Microsoft.
+
+![Tabs and split panes](docs/panes.png)
+
+![The settings tab](docs/settings.png)
+
+## Install
+
+Download the archive for your machine from
+[Releases](https://github.com/davidhfrankelcodes/casement/releases) and unpack it over `~/.local`:
+
+    tar xzf casement-*-linux-*.tar.gz --strip-components=1 -C ~/.local
+
+Release builds need glibc 2.39 or newer. To build it yourself with a current stable Rust:
+
+    ./install.sh      # builds, then installs to ~/.local
+
+## Settings
+
+`~/.config/casement/settings.json` is created on first run with a profile for each
+shell found in `/etc/shells`. It uses Windows Terminal's names and structure, so
+schemes, actions and most profile settings can be pasted across. Comments are fine,
+and the settings tab keeps them when it saves. Changes apply when the file is saved.
+
+- `ctrl+,` opens the settings tab
+- `ctrl+shift+,` opens `settings.json`
+- `ctrl+alt+,` opens the built-in defaults, which list every key binding
+
+Values are looked up in the profile, then `profiles.defaults`, then the built-ins.
+
+## Keys to know
+
+| Keys | |
+|---|---|
+| `ctrl+shift+p` | Command palette (delete the `>` for a command line) |
+| `ctrl+shift+t`, `ctrl+shift+1`..`9` | New tab, new tab with a given profile |
+| `ctrl+shift+space` | New tab menu. Hold alt for a pane, shift for a window |
+| `alt+shift+plus`, `alt+shift+minus` | Split right, split down |
+| `alt+arrows`, `alt+shift+arrows` | Move between panes, resize them |
+| `ctrl+shift+w` | Close pane |
+| `ctrl+shift+f`, `ctrl+shift+m` | Find, mark mode |
+| `ctrl+c`, `ctrl+shift+c`, `ctrl+shift+v` | Copy (`ctrl+c` only with a selection), paste |
+
+`ctrl+v` is left to programs, since vim and shells use it. To paste with it as Windows
+Terminal does, add `{ "keys": "ctrl+v", "id": "Terminal.PasteFromClipboard" }` to `keybindings`.
+
+## Command line
+
+Same shape as `wt`:
+
+    casement -w 0 new-tab -p Bash -d ~/src \; split-pane -V -s 0.3 htop
+
+`casement --help` has the full list.
+
+## Shell integration
+
+Prompt marks, "select command output" and pass/fail ticks on the scrollbar need the
+shell to say where prompts are (OSC 133). For bash:
+
+```bash
+if [ "$TERM_PROGRAM" = casement ]; then
+  __casement_prompt() { local e=$?; printf '\e]133;D;%s\a\e]7;file://%s%s\a' "$e" "$HOSTNAME" "$PWD"; return $e; }
+  PROMPT_COMMAND="__casement_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+  PS1='\[\e]133;A\a\]'$PS1'\[\e]133;B\a\]'
+  PS0='\e]133;C\a'$PS0
+fi
+```
+
+Starship rebuilds `PS1` before every prompt, so with it these `PS1` marks are lost and
+Casement falls back to marking the line where you press Enter only if no OSC 133 arrives at all.
+Leave the snippet out in that case.
+
+## Not the same as Windows Terminal
+
+Missing so far: quake mode and `globalSummon`, dragging tabs between windows, sixel
+images, custom pixel shaders, the suggestions UI, `snippets`, JSON fragment extensions,
+`experimental.colorSelection`, restoring buffer contents, and the tray icon.
+
+Different on Linux: blur behind a translucent window comes from your compositor;
+Wayland doesn't let a window place itself; each window is its own process.
+
+## Development
+
+    cargo run
+    cargo test                                   # includes headless UI tests
+    CASEMENT_SHOTS=/some/dir cargo test ui_tests # also saves a screenshot from each
+
+The UI tests render through Vulkan. Without a GPU, install a software driver
+(`mesa-vulkan-drivers` on Ubuntu, `vulkan-swrast` on Arch). CI runs `cargo fmt --check`,
+`cargo clippy` with warnings as errors, the tests, and `cargo deny` on every pull request.
+
+To release, set `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, commit,
+then push a matching tag such as `v0.2.0`. GitHub Actions tests, builds and publishes it.
+
+## License
+
+[MIT](LICENSE)
