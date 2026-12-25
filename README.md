@@ -71,7 +71,10 @@ gets to. It is kept in `~/.local/state/casement/`, unencrypted but readable only
 10,000 lines of history per pane. Choosing another option deletes it.
 
 The windows from last time are the last one you closed, any closed within ten seconds before it (so
-logging out keeps them all), and any that were killed. Your compositor decides where they appear.
+logging out keeps them all), and any that were killed.
+
+On Hyprland with a Lua config, the window you open stays where you opened it, and the others go back
+to the workspaces they were on. Elsewhere, your compositor decides where they appear.
 
 ## Command line
 

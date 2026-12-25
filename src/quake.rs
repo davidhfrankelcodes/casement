@@ -60,7 +60,7 @@ fn show_script(show: Show, pid: u32) -> String {
     format!("{RULES}{}{act}\n", if show == Show::Off { "" } else { &home })
 }
 
-fn eval(script: &str) -> Result<(), String> {
+pub fn eval(script: &str) -> Result<(), String> {
     let o = Command::new("hyprctl").args(["eval", script]).output().map_err(|e| format!("could not run hyprctl: {e}"))?;
     let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
     if o.status.success() && text == "ok" { Ok(()) } else { Err(format!("Hyprland refused: {text}")) }

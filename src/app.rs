@@ -5,6 +5,7 @@ use crate::input::{Bridge, KeyEv};
 use crate::ipc;
 use crate::palette::Palette;
 use crate::pane::{Pane, PaneEvent, ViewEnv, open_url};
+use crate::place;
 use crate::session::{GridSize, Saved, TermEvent};
 use crate::settings::{
     self, CloseButton, CloseOnExit, Color, FirstWindow, LaunchMode, Profile, Settings, TabPosition, TabSwitcher, TabWidth, Theme,
@@ -152,6 +153,9 @@ pub struct App {
     on_top: bool,
     style_key: String,
     title: String,
+    /// The id and workspace of a window that is opening where it was last time.
+    placing: Option<(String, String)>,
+    place: place::Tracker,
     quitting: bool,
     was_focused: bool,
     /// A quake window that has yet to be sized to its screen (Hyprland does this itself).
@@ -240,6 +244,8 @@ impl App {
             on_top: settings.globals.always_on_top,
             style_key: String::new(),
             title: String::new(),
+            placing: None,
+            place: Default::default(),
             quitting: false,
             was_focused: true,
             unsized_quake: !quake::on_hyprland(),
@@ -268,6 +274,7 @@ impl App {
             }
             Origin::Window(id) => {
                 if let Some(w) = state::window(&id) {
+                    app.placing = w.workspace.clone().filter(|_| quake::on_hyprland()).map(|ws| (id, ws));
                     app.restore_window(ctx, w);
                 }
                 if app.tabs.is_empty() {
@@ -712,6 +719,9 @@ impl App {
         {
             return;
         }
+        if !closing {
+            self.place.look(ctx);
+        }
         let keep = self.keeps_text();
         let output: Vec<u64> =
             if keep { self.panes_in_order().map(|p| p.session.shared.generation.load(Relaxed)).collect() } else { vec![] };
@@ -719,17 +729,23 @@ impl App {
         if !force {
             let wait = SAVE_LAYOUT.saturating_sub(self.saved.checked.elapsed());
             let wait_text = SAVE_TEXT.saturating_sub(self.saved.text_at.elapsed());
+            // There may be nothing to draw by then
             if new_text {
-                // There may be nothing to draw by then
                 ctx.request_repaint_after(wait.max(wait_text));
             }
-            if !wait.is_zero() || self.saved.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+            if !wait.is_zero() {
+                ctx.request_repaint_after(wait);
+                return;
+            }
+            if self.saved.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+                ctx.request_repaint_after(Duration::from_secs(1));
                 return;
             }
         }
         self.saved.checked = Instant::now();
         let layout = self.layout();
-        let as_text = layout.to_string();
+        let workspace = if closing { self.place.get_now() } else { self.place.get() };
+        let as_text = format!("{workspace:?} {layout}");
         if !closing && as_text == self.saved.layout && !(new_text && (force || self.saved.text_at.elapsed() >= SAVE_TEXT)) {
             return;
         }
@@ -739,7 +755,7 @@ impl App {
         }
         let text = keep.then(|| self.text_saver());
         let name = self.server.as_ref().map_or(String::new(), |s| s.name.clone());
-        let w = state::Window::new(self.window_id.clone(), name, layout);
+        let w = state::Window::new(self.window_id.clone(), name, layout, workspace);
         self.saved.closed = closing;
         let save = move || state::save_window(w, text.map(|t| t()), closing);
         if force {
@@ -1575,6 +1591,16 @@ impl App {
     }
 
     fn title(&mut self, ctx: &egui::Context) {
+        if let Some((id, ws)) = &self.placing {
+            // The window appears with its first frame, and until then its title says where it goes.
+            // On a hidden workspace, the second frame is the last one until it is shown.
+            if ctx.cumulative_frame_nr() == 0 {
+                ctx.request_repaint();
+                return;
+            }
+            place::done(id, ws);
+            self.placing = None;
+        }
         let t = if self.settings.globals.show_terminal_title_in_titlebar {
             self.tab().map_or("Casement".into(), |t| t.title())
         } else {

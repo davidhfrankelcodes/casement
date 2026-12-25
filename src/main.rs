@@ -11,6 +11,7 @@ mod ipc;
 mod menu;
 mod palette;
 mod pane;
+mod place;
 mod quake;
 mod session;
 mod settings;
@@ -154,6 +155,15 @@ fn run(
         && let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>())
     {
         viewport = viewport.with_position([x, y]);
+    }
+    if let Some(id) = &restore
+        && quake::on_hyprland()
+        && let Some(ws) = state::window(id).and_then(|w| w.workspace)
+    {
+        match place::prepare(id, &ws) {
+            Ok(()) => viewport = viewport.with_title(place::title(id)),
+            Err(e) => eprintln!("casement: could not open the window where it was: {e}"),
+        }
     }
     if g.always_on_top {
         viewport = viewport.with_always_on_top();
