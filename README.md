@@ -58,6 +58,21 @@ tab's menu does the same, as does the `moveTab` action with a `window`: `"new"`,
 
 Both windows have to run the same version of Casement. The settings tab can't be moved.
 
+## Picking up where you left off
+
+`"firstWindowPreference"` (*When Casement starts* in the settings) decides what Casement opens when none of its windows are open:
+
+- `"defaultProfile"`: a new tab. This is the default.
+- `"persistedWindowLayout"`: the windows from last time, with their tabs and panes in the same directories.
+- `"persistedLayoutAndContent"`: the same, with the text they showed. Programs are started afresh below it.
+
+The text is saved when the window closes, and about once a minute while it changes in case it never
+gets to. It is kept in `~/.local/state/casement/`, unencrypted but readable only by you, up to
+10,000 lines of history per pane. Choosing another option deletes it.
+
+The windows from last time are the last one you closed, any closed within ten seconds before it (so
+logging out keeps them all), and any that were killed. Your compositor decides where they appear.
+
 ## Command line
 
 Same shape as `wt`:
@@ -103,7 +118,7 @@ Leave the snippet out in that case.
 
 Missing so far: `globalSummon` for windows other than the quake one, sixel
 images, custom pixel shaders, the suggestions UI, `snippets`, JSON fragment extensions,
-`experimental.colorSelection`, restoring buffer contents, and the tray icon.
+`experimental.colorSelection`, and the tray icon.
 
 Different on Linux: blur behind a translucent window comes from your compositor;
 Wayland doesn't let a window place itself; each window is its own process.

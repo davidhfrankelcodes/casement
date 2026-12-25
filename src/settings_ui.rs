@@ -68,7 +68,11 @@ const STARTUP: &[Field] = &[
         "firstWindowPreference",
         "When Casement starts",
         "What to show when the first window opens.",
-        Enum(&[("defaultProfile", "Open a tab with the default profile"), ("persistedWindowLayout", "Open the tabs from last time")]),
+        Enum(&[
+            ("defaultProfile", "Open a tab with the default profile"),
+            ("persistedWindowLayout", "Open the tabs from last time"),
+            ("persistedLayoutAndContent", "Open the tabs from last time, with their text"),
+        ]),
     ),
     Field("startupActions", "Startup actions", "Commands to run at launch, for example: nt ; split-pane -V htop", Text("")),
     Field(
