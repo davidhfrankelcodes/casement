@@ -199,9 +199,11 @@ fn broadcast_reaches_every_pane() {
 fn copy_falls_through_without_a_selection() {
     let mut u = start(json!({}));
     u.see("$");
-    u.type_line("sleep 100");
+    u.type_line("sh -c 'echo $((40+2))ready; exec sleep 100'");
+    u.see("42ready");
     u.press("ctrl+c");
     // The shell is back, so ctrl+c interrupted sleep
+    u.until("a new prompt", |a| a.pane().is_some_and(|p| p.session.text().trim_end().ends_with("\n$")));
     u.type_line("echo ba''ck");
     u.see("back");
     u.press("ctrl+shift+a");
@@ -400,7 +402,8 @@ fn untrimmed_block_selection_keeps_its_width() {
     let mut u = start(json!({ "trimBlockSelection": false }));
     u.see("$");
     u.type_line("clear; printf 'ab\\nabcdef\\n'");
-    u.see("abcdef");
+    // Not just "abcdef", which the typed command also contains
+    u.until("the output", |a| a.pane().is_some_and(|p| p.session.text().trim_end().starts_with("ab\nabcdef\n$")));
     let p = u.app().pane().unwrap();
     let a = p.rect.min + vec2(9.0, 14.0);
     let b = a + vec2(40.0, 20.0);

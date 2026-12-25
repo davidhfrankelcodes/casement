@@ -1196,11 +1196,11 @@ fn control(ui: &mut Ui, path: &str, label: &str, kind: &Kind, v: &Value, r: &Set
                         egui::FontId::proportional(13.0),
                         s.foreground.egui(),
                     );
-                    for i in 1..7 {
+                    for (i, color) in s.table.iter().enumerate().take(7).skip(1) {
                         ui.painter().rect_filled(
                             Rect::from_center_size(rect.right_center() - vec2(12.0 * (7 - i) as f32, 0.0), vec2(9.0, 9.0)),
                             2.0,
-                            s.table[i].egui(),
+                            color.egui(),
                         );
                     }
                     if resp.clicked() {
