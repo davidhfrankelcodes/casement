@@ -25,6 +25,8 @@ pub struct Window {
     pub id: String,
     pub name: String,
     pub layout: Value,
+    /// Where it was, if that is known.
+    pub workspace: Option<String>,
     /// The file with the text of the panes in `layout`, in the order they appear there.
     text: Option<String>,
     /// When it was closed, in milliseconds. Windows that were killed never get to say.
@@ -32,8 +34,8 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(id: String, name: String, layout: Value) -> Self {
-        Window { id, name, layout, text: None, closed: None }
+    pub fn new(id: String, name: String, layout: Value, workspace: Option<String>) -> Self {
+        Window { id, name, layout, workspace, text: None, closed: None }
     }
 }
 
@@ -109,6 +111,9 @@ fn save_window_in(dir: &Path, mut w: Window, text: Option<Vec<Saved>>, closed: O
             w.text = Some(name);
         }
         w.closed = closed;
+        if w.workspace.is_none() {
+            w.workspace = st.windows.iter().find(|o| o.id == w.id).and_then(|o| o.workspace.clone());
+        }
         // This window outlived those closed a while ago, so they were closed for good
         let recent = now().saturating_sub(TOGETHER);
         st.windows.retain(|o| o.id != w.id && o.closed.is_none_or(|c| c >= recent));
@@ -262,6 +267,16 @@ mod tests {
         save_window_in(tmp.path(), win("a", 1), None, Some(t - 5_000)).unwrap();
         save_window_in(tmp.path(), win("b", 0), None, Some(t + 60_000)).unwrap();
         assert!(reopen_in(tmp.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_workspace_is_kept_until_another_is_known() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        for (now, kept) in [(None, None), (Some("3"), Some("3")), (None, Some("3")), (Some("name:web"), Some("name:web"))] {
+            save_window_in(d, Window { workspace: now.map(String::from), ..win("a", 1) }, None, None).unwrap();
+            assert_eq!(load_from(d).windows[0].workspace.as_deref(), kept);
+        }
     }
 
     #[test]
