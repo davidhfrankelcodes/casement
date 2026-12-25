@@ -330,6 +330,8 @@ impl Session {
             })();
             match ready {
                 Ok((f, r)) => (fds, relay) = (Some(f), Some(r)),
+                // It ended just now. The status is always known before the pid is given up
+                Err(_) if self.shared.exit.lock().unwrap().status.is_some() => {}
                 Err(e) => return Err((Box::new(self), e.to_string())),
             }
         }
