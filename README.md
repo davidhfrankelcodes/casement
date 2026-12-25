@@ -58,6 +58,21 @@ Same shape as `wt`:
 
 `casement --help` has the full list.
 
+## Quake mode
+
+`casement --quake` drops a terminal down over the top half of the screen you're on, and hides it
+again the next time. Bind it to a key in your desktop's settings. In Hyprland's `hyprland.lua`:
+
+```lua
+hl.bind("SUPER + F12", hl.dsp.exec_cmd("casement --quake"))
+```
+
+It is a window named `_quake`, so `casement -w _quake nt htop` opens a tab in it. New tabs only go
+there when you ask by name. Set `autoHideWindow` to hide it when it loses focus.
+
+This needs Hyprland with a Lua config. On other desktops the window is minimized and restored
+instead, which has not been tested, and Wayland may not allow it to be restored or placed.
+
 ## Shell integration
 
 Prompt marks, "select command output" and pass/fail ticks on the scrollbar need the
@@ -78,7 +93,7 @@ Leave the snippet out in that case.
 
 ## Not the same as Windows Terminal
 
-Missing so far: quake mode and `globalSummon`, dragging tabs between windows, sixel
+Missing so far: `globalSummon` for windows other than the quake one, dragging tabs between windows, sixel
 images, custom pixel shaders, the suggestions UI, `snippets`, JSON fragment extensions,
 `experimental.colorSelection`, restoring buffer contents, and the tray icon.
 

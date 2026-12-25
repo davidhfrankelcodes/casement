@@ -43,6 +43,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("openWindowRenamer", "Rename window..."),
     ("paste", "Paste"),
     ("prevTab", "Previous tab"),
+    ("quakeMode", "Show or hide the quake window"),
     ("quit", "Quit"),
     ("renameTab", "Rename tab"),
     ("renameWindow", "Rename window"),

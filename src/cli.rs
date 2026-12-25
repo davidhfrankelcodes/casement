@@ -14,6 +14,7 @@ Options:
   -M, --maximized          Start maximized
   -F, --fullscreen         Start fullscreen
   -f, --focus              Start in focus mode (no tabs)
+      --quake              Show or hide the drop-down window (bind this to a key)
       --pos <x,y>          Window position (X11 only; Wayland doesn't allow it)
       --size <cols,rows>   Window size in cells
   -h, --help               Show this help
@@ -48,6 +49,7 @@ pub struct Cli {
     pub maximized: bool,
     pub fullscreen: bool,
     pub focus: bool,
+    pub quake: bool,
     pub pos: Option<String>,
     pub size: Option<(usize, usize)>,
     /// Empty when no subcommand was given at all.
@@ -148,6 +150,7 @@ pub fn parse(args: &[String], cwd: Option<&str>) -> Result<Parsed, String> {
                     "-M" | "--maximized" => cli.maximized = true,
                     "-F" | "--fullscreen" => cli.fullscreen = true,
                     "-f" | "--focus" => cli.focus = true,
+                    "--quake" => cli.quake = true,
                     "--pos" => cli.pos = Some(val(&mut it)?),
                     "--size" => {
                         let v = val(&mut it)?;
@@ -166,6 +169,9 @@ pub fn parse(args: &[String], cwd: Option<&str>) -> Result<Parsed, String> {
             continue;
         }
         cli.actions.push(subcommand(&mut it, cwd)?);
+    }
+    if cli.quake && cli.window.as_deref().is_some_and(|w| w != crate::quake::NAME) {
+        return Err("--quake always uses its own window, so it can't be combined with -w".into());
     }
     Ok(Parsed::Run(cli))
 }
@@ -292,6 +298,15 @@ mod tests {
             Parsed::Run(c) => c,
             _ => panic!(),
         }
+    }
+
+    #[test]
+    fn quake_window() {
+        let c = run("--quake");
+        assert!(c.quake && c.actions.is_empty());
+        assert_eq!(run("--quake nt htop").actions.len(), 1);
+        assert!(run("-w _quake --quake").quake);
+        assert!(parse(&["-w".into(), "0".into(), "--quake".into()], None).is_err());
     }
 
     #[test]

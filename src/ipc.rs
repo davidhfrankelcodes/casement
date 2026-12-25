@@ -28,6 +28,15 @@ pub struct Window {
     sock: PathBuf,
 }
 
+impl Window {
+    pub fn pid(&self) -> Option<u32> {
+        self.sock.file_stem()?.to_str()?.parse().ok()
+    }
+    pub fn is_quake(&self) -> bool {
+        self.name == crate::quake::NAME
+    }
+}
+
 /// Live windows, most recently focused first. Leftovers from crashes are cleaned up.
 pub fn windows() -> Vec<Window> {
     let mut out = vec![];
