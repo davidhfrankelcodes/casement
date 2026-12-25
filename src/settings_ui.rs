@@ -162,14 +162,14 @@ const P_GENERAL: &[Field] = &[
     Field("name", "Name", "Shown in the new tab menu.", Text("")),
     Field("commandline", "Command line", "The program this profile runs.", Text("Your login shell")),
     Field("startingDirectory", "Starting directory", "~ and environment variables work here.", Text("~")),
-    Field("icon", "Icon", "An emoji, or the path of an image.", Text("None")),
+    Field("icon", "Icon", "An emoji, or the path of an image or SVG.", Text("None")),
     Field("tabTitle", "Tab title", "Replaces the profile name as the title.", Text("")),
     Field("tabColor", "Tab color", "", Swatch),
     Field("hidden", "Hide from the new tab menu", "", Bool),
 ];
 const D_GENERAL: &[Field] = &[
     Field("startingDirectory", "Starting directory", "~ and environment variables work here.", Text("~")),
-    Field("icon", "Icon", "An emoji, or the path of an image.", Text("None")),
+    Field("icon", "Icon", "An emoji, or the path of an image or SVG.", Text("None")),
     Field("tabTitle", "Tab title", "Replaces the profile name as the title.", Text("")),
     Field("tabColor", "Tab color", "", Swatch),
 ];
@@ -643,7 +643,7 @@ impl SettingsUi {
         if let Some(v) = &new
             && *path == "icon"
         {
-            self.images.remove(v.as_str().unwrap_or(""));
+            crate::icon::forget(v.as_str().unwrap_or(""), &mut self.images);
         }
         if reset {
             unset(self.layer(&l), path);
