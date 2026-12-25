@@ -500,8 +500,16 @@ impl SettingsUi {
             });
         });
 
+        // Wide enough for every profile's name, within reason
+        let names: Vec<String> = profile_list(&self.draft).iter().map(|p| p["name"].as_str().unwrap_or("Unnamed").to_string()).collect();
+        let widest = names
+            .iter()
+            .map(|n| ui.painter().layout_no_wrap(n.clone(), egui::FontId::proportional(13.5), Color32::WHITE).size().x)
+            .fold(0.0, f32::max);
+        let room = NAV_LEFT + crate::app::ICON_STEP + widest + NAV_RIGHT + 20.0;
+
         egui::Panel::left("settings_nav")
-            .exact_size(230.0)
+            .exact_size(room.ceil().clamp(230.0, 340.0))
             .resizable(false)
             .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(10.0))
@@ -521,8 +529,6 @@ impl SettingsUi {
                     ui.add_space(8.0);
                     ui.weak("Profiles");
                     self.nav(ui, Page::Defaults, "Defaults", "Defaults", 0.0);
-                    let names: Vec<String> =
-                        profile_list(&self.draft).iter().map(|p| p["name"].as_str().unwrap_or("Unnamed").to_string()).collect();
                     for (i, n) in names.iter().enumerate() {
                         let r = self.nav(ui, Page::Profile(i), n, n, crate::app::ICON_STEP);
                         let icon = resolved.profiles.get(i).and_then(|p| p.icon.clone());
@@ -1059,6 +1065,10 @@ fn replace_scheme(v: &mut Value, old: &str, new: &str) {
     }
 }
 
+/// Space around the text of a navigation item.
+const NAV_LEFT: f32 = 14.0;
+const NAV_RIGHT: f32 = 8.0;
+
 /// `indent` leaves room for an icon before the text.
 fn nav_item(ui: &mut Ui, on: bool, text: &str, label: &str, indent: f32) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
@@ -1070,13 +1080,11 @@ fn nav_item(ui: &mut Ui, on: bool, text: &str, label: &str, indent: f32) -> egui
     if on {
         ui.painter().rect_filled(Rect::from_min_size(pos2(r.min.x, r.min.y + 8.0), vec2(3.0, 16.0)), 1.5, ui.visuals().selection.bg_fill);
     }
-    ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).text(
-        pos2(r.min.x + 14.0 + indent, r.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        egui::FontId::proportional(13.5),
-        fg,
-    );
+    let left = r.min.x + NAV_LEFT + indent;
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), egui::FontId::proportional(13.5), fg);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((r.max.x - NAV_RIGHT - left).max(0.0));
+    let g = ui.painter().layout_job(job);
+    ui.painter().galley(pos2(left, r.center().y - g.size().y / 2.0), g, fg);
     resp
 }
 
