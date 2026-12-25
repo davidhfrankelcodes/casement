@@ -1015,11 +1015,7 @@ pub fn paint_image(p: &egui::Painter, rect: Rect, path: &str, prof: &Profile, ca
     p.image(tex.id(), Rect::from_min_size(min, sz), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), tint);
 }
 
-pub fn load_image(
-    ctx: &egui::Context,
-    path: &str,
-    cache: &mut HashMap<String, Option<egui::TextureHandle>>,
-) -> Option<egui::TextureHandle> {
+fn load_image(ctx: &egui::Context, path: &str, cache: &mut HashMap<String, Option<egui::TextureHandle>>) -> Option<egui::TextureHandle> {
     cache
         .entry(path.to_string())
         .or_insert_with(|| {

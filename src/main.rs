@@ -5,6 +5,7 @@ mod app;
 mod boxdraw;
 mod cli;
 mod clip;
+mod icon;
 mod input;
 mod ipc;
 mod menu;

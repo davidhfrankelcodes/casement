@@ -4,7 +4,7 @@ use crate::actions::{Action, Body, Command};
 use crate::input::{Bridge, KeyEv};
 use crate::ipc;
 use crate::palette::Palette;
-use crate::pane::{Pane, PaneEvent, ViewEnv, load_image, open_url};
+use crate::pane::{Pane, PaneEvent, ViewEnv, open_url};
 use crate::session::{GridSize, TermEvent};
 use crate::settings::{
     self, CloseButton, CloseOnExit, Color, FirstWindow, LaunchMode, Profile, Settings, TabPosition, TabSwitcher, TabWidth, Theme,
@@ -2230,9 +2230,7 @@ pub fn paint_profile_icon(
 ) {
     match icon.filter(|i| !i.is_empty() && *i != "none") {
         Some(i) if i.chars().count() <= 8 && !i.contains(['/', '.']) => engine.paint_icon(p, r, i, fg),
-        Some(i) if let Some(t) = load_image(p.ctx(), i, images) => {
-            p.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
-        }
+        Some(i) if crate::icon::paint(p, r, i, images) => {}
         _ => {
             p.rect_stroke(r.shrink(0.5), 3.0, Stroke::new(1.0, fg.gamma_multiply(0.7)), egui::StrokeKind::Inside);
             let s = Stroke::new(1.3, fg);
