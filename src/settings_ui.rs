@@ -527,14 +527,7 @@ impl SettingsUi {
                         let r = self.nav(ui, Page::Profile(i), &format!("       {n}"), n);
                         let icon = resolved.profiles.get(i).and_then(|p| p.icon.clone());
                         let at = Rect::from_center_size(r.left_center() + vec2(22.0, 0.0), vec2(16.0, 16.0));
-                        crate::app::paint_profile_icon(
-                            ui.painter(),
-                            engine,
-                            &mut self.images,
-                            at,
-                            icon.as_deref(),
-                            ui.visuals().text_color(),
-                        );
+                        crate::app::paint_profile_icon(ui.painter(), engine, at, icon.as_deref(), ui.visuals().text_color());
                     }
                     self.nav(ui, Page::AddProfile, "+  Add a new profile", "Add a new profile");
                     ui.add_space(8.0);
@@ -652,7 +645,7 @@ impl SettingsUi {
         if let Some(v) = &new
             && *path == "icon"
         {
-            crate::icon::forget(v.as_str().unwrap_or(""), &mut self.images);
+            crate::icon::forget(ui.ctx(), v.as_str().unwrap_or(""));
         }
         if reset {
             unset(self.layer(&l), path);

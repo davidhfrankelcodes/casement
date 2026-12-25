@@ -140,6 +140,8 @@ pub struct App {
     drop_at: Option<(Pos2, Instant)>,
     toast: Option<(String, Instant)>,
     pub settings_ui: SettingsUi,
+    /// The scale that icons were last prepared for.
+    icons_for: f32,
     settings_changed: Arc<AtomicBool>,
     changed_at: Option<Instant>,
     /// Keys that a program has seen go down, and should see come up.
@@ -228,6 +230,7 @@ impl App {
             drop_at: None,
             toast: None,
             settings_ui: SettingsUi::default(),
+            icons_for: 0.0,
             settings_changed,
             changed_at: None,
             down: HashSet::new(),
@@ -1401,6 +1404,7 @@ impl App {
         self.settings = new;
         self.forget_unwanted();
         self.images.clear();
+        self.icons_for = 0.0;
         self.on_top = self.settings.globals.always_on_top;
         self.apply_level(ctx);
         for t in &mut self.tabs {
@@ -1519,6 +1523,12 @@ impl App {
         let theme = self.settings.theme(dark);
         self.style(&ctx, &theme);
         self.engine.begin_frame(&ctx);
+        if self.icons_for != ctx.pixels_per_point() {
+            // Ahead of time, so that the new tab menu has them when it opens
+            self.icons_for = ctx.pixels_per_point();
+            let icons = self.settings.visible_profiles().filter_map(|p| p.icon.clone()).filter(|i| crate::icon::is_file(i));
+            crate::icon::prepare(&ctx, icons, 16.0);
+        }
 
         let full = ui.max_rect();
         // A tab that is gone can't be edited, and would hold on to the keyboard
@@ -1862,7 +1872,7 @@ impl App {
                 left += 24.0;
             } else if !theme.icon_hidden {
                 let icon = t.panes.get(&t.focus).map_or(Some("⚙".to_string()), |p| p.profile.icon.clone());
-                paint_profile_icon(&painter, &mut self.engine, &mut self.images, ir, icon.as_deref(), fg);
+                paint_profile_icon(&painter, &mut self.engine, ir, icon.as_deref(), fg);
                 left += 24.0;
             }
             let t = &self.tabs[i];
@@ -2073,12 +2083,12 @@ impl App {
         let mut open = true;
         let mut chosen = None;
         let default = self.settings.default_profile().guid.clone();
-        let App { settings, engine, images, .. } = self;
+        let App { settings, engine, .. } = self;
         egui::Popup::menu(button).id(egui::Id::unique("new_tab_menu")).open_bool(&mut open).show(|ui| {
             ui.set_min_width(250.0);
             egui::ScrollArea::vertical()
                 .max_height(ctx.content_rect().height() - 180.0)
-                .show(ui, |ui| menu_entries(ui, &entries, settings, engine, images, &default, &mut chosen));
+                .show(ui, |ui| menu_entries(ui, &entries, settings, engine, &default, &mut chosen));
             ui.separator();
             for (label, a) in [
                 ("Settings", Action::new("openSettings", json!({ "target": "settingsUI" }))),
@@ -2356,15 +2366,7 @@ impl eframe::App for App {
     }
 }
 
-fn menu_entries(
-    ui: &mut Ui,
-    list: &[crate::menu::Entry],
-    s: &Settings,
-    engine: &mut Engine,
-    images: &mut HashMap<String, Option<egui::TextureHandle>>,
-    default: &str,
-    chosen: &mut Option<Action>,
-) {
+fn menu_entries(ui: &mut Ui, list: &[crate::menu::Entry], s: &Settings, engine: &mut Engine, default: &str, chosen: &mut Option<Action>) {
     use crate::menu::Entry::*;
     for e in list {
         match e {
@@ -2381,7 +2383,7 @@ fn menu_entries(
                 };
                 let r = ui.add(egui::Button::new(text).shortcut_text(s.actions.chord_text(&shown)));
                 let ir = Rect::from_center_size(pos2(r.rect.min.x + 18.0, r.rect.center().y), vec2(16.0, 16.0));
-                paint_profile_icon(ui.painter(), engine, images, ir, icon.as_deref(), ui.visuals().text_color());
+                paint_profile_icon(ui.painter(), engine, ir, icon.as_deref(), ui.visuals().text_color());
                 if r.clicked() {
                     *chosen = Some(a);
                 }
@@ -2392,24 +2394,17 @@ fn menu_entries(
                 }
             }
             Folder { name, entries } => {
-                ui.menu_button(name, |ui| menu_entries(ui, entries, s, engine, images, default, chosen));
+                ui.menu_button(name, |ui| menu_entries(ui, entries, s, engine, default, chosen));
             }
         }
     }
 }
 
 /// An image file, an emoji or symbol, or a plain prompt when there is no icon.
-pub fn paint_profile_icon(
-    p: &egui::Painter,
-    engine: &mut Engine,
-    images: &mut HashMap<String, Option<egui::TextureHandle>>,
-    r: Rect,
-    icon: Option<&str>,
-    fg: Color32,
-) {
+pub fn paint_profile_icon(p: &egui::Painter, engine: &mut Engine, r: Rect, icon: Option<&str>, fg: Color32) {
     match icon.filter(|i| !i.is_empty() && *i != "none") {
-        Some(i) if i.chars().count() <= 8 && !i.contains(['/', '.']) => engine.paint_icon(p, r, i, fg),
-        Some(i) if crate::icon::paint(p, r, i, images) => {}
+        Some(i) if !crate::icon::is_file(i) => engine.paint_icon(p, r, i, fg),
+        Some(i) if crate::icon::paint(p, r, i) => {}
         _ => {
             p.rect_stroke(r.shrink(0.5), 3.0, Stroke::new(1.0, fg.gamma_multiply(0.7)), egui::StrokeKind::Inside);
             let s = Stroke::new(1.3, fg);
