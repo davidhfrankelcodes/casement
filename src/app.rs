@@ -12,6 +12,7 @@ use crate::settings::{
 };
 use crate::settings_ui::SettingsUi;
 use crate::text::Engine;
+use crate::transfer::{self, Package};
 use crate::tree::{Dir, GAP, Node, PaneId};
 use crate::{cli, clip, quake, state};
 use alacritty_terminal::grid::Scroll;
@@ -56,6 +57,18 @@ impl Tab {
     }
 }
 
+struct Drag {
+    tab: u64,
+    /// Where in the tab it was picked up.
+    grab: f32,
+    at: Pos2,
+}
+
+type Live = std::vec::IntoIter<(crate::pane::State, Option<crate::session::Fds>)>;
+
+/// How long to wait for the window under the pointer to speak up.
+const CLAIM_TIME: Duration = Duration::from_millis(400);
+
 enum Dialog {
     Paste { text: String, why: &'static str },
     CloseWindow,
@@ -81,7 +94,15 @@ pub struct App {
     rename: Option<(u64, String, bool)>,
     color_picker: Option<u64>,
     menu_open: bool,
-    drag: Option<(u64, f32)>,
+    drag: Option<Drag>,
+    /// The middle of each tab, from the last time they were drawn.
+    tab_centers: Vec<f32>,
+    /// A tab dropped outside this window, until another one claims it.
+    offer: Option<(u64, Instant)>,
+    /// A window looking for the one its tab was dropped on.
+    offered: Option<(u32, Instant)>,
+    /// Where a tab we claimed should go.
+    drop_at: Option<(Pos2, Instant)>,
     toast: Option<(String, Instant)>,
     pub settings_ui: SettingsUi,
     settings_changed: Arc<AtomicBool>,
@@ -137,6 +158,7 @@ impl App {
         server: Option<ipc::Server>,
         startup: Vec<Action>,
         focus_mode: bool,
+        adopted: Option<Package>,
     ) -> Self {
         *bridge.ctx.lock().unwrap() = Some(ctx.clone());
         let engine = Engine::new();
@@ -161,6 +183,10 @@ impl App {
             color_picker: None,
             menu_open: false,
             drag: None,
+            tab_centers: vec![],
+            offer: None,
+            offered: None,
+            drop_at: None,
             toast: None,
             settings_ui: SettingsUi::default(),
             settings_changed,
@@ -180,6 +206,10 @@ impl App {
             settings,
         };
         app.show_warnings();
+        if let Some(p) = adopted {
+            app.adopt(ctx, p, None);
+            return app;
+        }
         let startup = if startup.is_empty() && !app.settings.globals.startup_actions.trim().is_empty() {
             cli::parse_line(&app.settings.globals.startup_actions.clone()).unwrap_or_else(|e| {
                 app.toast(format!("startupActions: {e}"));
@@ -357,14 +387,17 @@ impl App {
         }
     }
 
-    fn build_node(&mut self, ctx: &egui::Context, v: &Value, panes: &mut BTreeMap<PaneId, Pane>) -> Node {
+    fn build_node(&mut self, ctx: &egui::Context, v: &Value, panes: &mut BTreeMap<PaneId, Pane>, live: &mut Live) -> Node {
         if let (Some(a), Some(b)) = (v.get("a"), v.get("b")) {
             let ratio = v["ratio"].as_f64().unwrap_or(0.5).clamp(0.05, 0.95) as f32;
-            let (a, b) = (self.build_node(ctx, a, panes), self.build_node(ctx, b, panes));
+            let (a, b) = (self.build_node(ctx, a, panes, live), self.build_node(ctx, b, panes, live));
             return Node::Split { vertical: v["vertical"].as_bool().unwrap_or(true), ratio, a: a.into(), b: b.into() };
         }
         let p = profile_for_args(&self.settings, &Action::new("newTab", v.clone()), None);
-        let pane = self.spawn_pane(ctx, p, None);
+        let pane = match live.next() {
+            Some((state, fds)) => Pane::attach(self.id(), p, &self.settings, state, fds, ctx),
+            None => self.spawn_pane(ctx, p, None),
+        };
         let id = pane.id;
         panes.insert(id, pane);
         Node::Leaf(id)
@@ -374,11 +407,177 @@ impl App {
         if v["settings"] == true {
             return self.open_settings();
         }
+        self.open_tab(ctx, v, vec![].into_iter());
+    }
+
+    /// Open a tab from its description, using panes from `live` before starting new ones.
+    fn open_tab(&mut self, ctx: &egui::Context, v: &Value, mut live: Live) -> usize {
         let mut panes = BTreeMap::new();
-        let root = self.build_node(ctx, &v["panes"], &mut panes);
+        let root = self.build_node(ctx, &v["panes"], &mut panes, &mut live);
         let i = self.insert_tab(Some(root), panes, false);
         self.tabs[i].title = v["title"].as_str().map(String::from);
         self.tabs[i].color = v["color"].as_str().and_then(Color::parse);
+        i
+    }
+
+    // ---- Moving tabs between windows ----
+
+    /// Take a tab out of this window with its programs still running.
+    pub fn detach_tab(&mut self, ctx: &egui::Context, i: usize) -> Result<Package, String> {
+        let t = self.tabs.get(i).ok_or("there is no such tab")?;
+        let Some(root) = &t.root else { return Err("the settings tab stays with its window".into()) };
+        let leaves = root.leaves();
+        if leaves.len() > transfer::MAX_PANES {
+            return Err("it has too many panes".into());
+        }
+        let mut v = Self::describe_tab(t);
+        v["focus"] = leaves.iter().position(|l| *l == t.focus).into();
+        v["zoomed"] = t.zoomed.into();
+        v["broadcast"] = t.broadcast.into();
+        let mut tab = self.tabs.remove(i);
+        let profiles: Vec<_> = leaves.iter().map(|l| (*l, tab.panes[l].profile.clone())).collect();
+        let mut panes = vec![];
+        for id in &leaves {
+            match tab.panes.remove(id).unwrap().detach() {
+                Ok(p) => panes.push(p),
+                Err((p, e)) => {
+                    // Put back what was already taken apart
+                    for (id, (state, fds)) in profiles.into_iter().zip(panes) {
+                        let (id, profile) = id;
+                        tab.panes.insert(id, Pane::attach(id, profile, &self.settings, state, fds, ctx));
+                    }
+                    tab.panes.insert(*id, *p);
+                    self.tabs.insert(i, tab);
+                    return Err(e);
+                }
+            }
+        }
+        self.active = if i < self.active { self.active - 1 } else { self.active.min(self.tabs.len().saturating_sub(1)) };
+        Ok(Package { tab: v.to_string(), panes })
+    }
+
+    /// Open a tab that came from another window.
+    pub fn adopt(&mut self, ctx: &egui::Context, p: Package, at: Option<usize>) {
+        let v: Value = serde_json::from_str(&p.tab).unwrap_or_default();
+        let i = self.open_tab(ctx, &v, p.panes.into_iter());
+        let mut tab = self.tabs.remove(i);
+        let leaves = tab.root.as_ref().map_or(vec![], Node::leaves);
+        if let Some(id) = v["focus"].as_u64().and_then(|f| leaves.get(f as usize)) {
+            tab.focus = *id;
+        }
+        tab.zoomed = v["zoomed"] == true;
+        tab.broadcast = v["broadcast"] == true;
+        let at = at.unwrap_or(i).min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        self.switch_to(at);
+    }
+
+    /// Give a tab to another window, or a new one when there is no `to`. It comes back if that fails.
+    fn give_tab(&mut self, ctx: &egui::Context, i: usize, to: Option<&ipc::Window>, name: &str) {
+        let was_active = self.active;
+        let r = self.detach_tab(ctx, i).and_then(|p| {
+            let r = match to {
+                Some(w) => ipc::give(w, &p),
+                None => transfer::send_to_new_window(name, &p),
+            };
+            r.map_err(|e| {
+                self.adopt(ctx, p, Some(i));
+                self.switch_to(was_active);
+                e.to_string()
+            })
+        });
+        if let Err(e) = r {
+            self.toast(format!("Could not move the tab: {e}"));
+        }
+    }
+
+    /// `moveTab` with a window, which is given as for `-w`.
+    fn move_tab_to(&mut self, ctx: &egui::Context, window: &str) {
+        if cfg!(test) {
+            return;
+        }
+        let me = std::process::id();
+        let mut windows = ipc::windows();
+        if matches!(window, "0" | "last") {
+            windows.retain(|w| w.pid() != Some(me));
+        }
+        match ipc::resolve(window, &windows) {
+            ipc::Target::Existing(w) if w.pid() == Some(me) => {}
+            ipc::Target::Existing(w) => self.give_tab(ctx, self.active, Some(&w), ""),
+            // On its own it would only trade one window for another
+            ipc::Target::New(name) if name.is_empty() && self.tabs.len() < 2 => {}
+            ipc::Target::New(name) => self.give_tab(ctx, self.active, None, &name),
+        }
+    }
+
+    /// A tab was let go outside this window. Only the window it landed on can tell, because it is the
+    /// one the pointer enters next, so ask them all.
+    fn dropped_outside(&mut self, ctx: &egui::Context, tab: u64) {
+        if cfg!(test) || self.tabs.iter().any(|t| t.id == tab && t.root.is_none()) {
+            return;
+        }
+        let me = std::process::id();
+        let asked = ipc::windows().iter().filter(|w| w.pid() != Some(me) && ipc::offer(w).is_ok()).count();
+        if asked > 0 && quake::on_hyprland() {
+            let _ = quake::nudge_pointer();
+        }
+        let since = Instant::now();
+        self.offer = Some((tab, if asked == 0 { since.checked_sub(CLAIM_TIME).unwrap_or(since) } else { since }));
+        ctx.request_repaint_after(CLAIM_TIME);
+    }
+
+    fn move_offers_along(&mut self, ctx: &egui::Context) {
+        if let Some((pid, at)) = self.offered {
+            if at.elapsed() > CLAIM_TIME {
+                self.offered = None;
+            } else if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
+                self.offered = None;
+                self.drop_at = Some((p, Instant::now()));
+                if let Some(w) = ipc::windows().iter().find(|w| w.pid() == Some(pid)) {
+                    let _ = ipc::claim(w);
+                }
+            }
+        }
+        if let Some((tab, at)) = self.offer {
+            if at.elapsed() < CLAIM_TIME {
+                ctx.request_repaint_after(CLAIM_TIME - at.elapsed());
+                return;
+            }
+            self.offer = None;
+            if let Some(i) = self.tabs.iter().position(|t| t.id == tab)
+                && self.tabs.len() > 1
+            {
+                self.give_tab(ctx, i, None, "");
+            }
+        }
+    }
+
+    fn hear(&mut self, ctx: &egui::Context, m: ipc::Message) {
+        match m {
+            ipc::Message::Run(list) => {
+                for a in &list {
+                    self.run(ctx, a);
+                }
+                // Hiding the quake window mustn't bring it straight back
+                if !list.iter().all(|a| a.name == "quakeMode") {
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                }
+            }
+            ipc::Message::Offer(pid) => self.offered = Some((pid, Instant::now())),
+            ipc::Message::Claim(pid) => {
+                let Some((tab, _)) = self.offer.take() else { return };
+                let window = ipc::windows().into_iter().find(|w| w.pid() == Some(pid));
+                if let (Some(w), Some(i)) = (window, self.tabs.iter().position(|t| t.id == tab)) {
+                    self.give_tab(ctx, i, Some(&w), "");
+                }
+            }
+            ipc::Message::Adopt(p) => {
+                let at = self.drop_at.take().filter(|(p, t)| t.elapsed() < Duration::from_secs(3) && p.y < TAB_BAR);
+                let at = at.map(|(p, _)| self.tab_centers.iter().filter(|c| **c < p.x).count());
+                self.adopt(ctx, p, at);
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+        }
     }
 
     fn layout(&self) -> Value {
@@ -587,6 +786,7 @@ impl App {
                 }
             }
             "switchToTab" => self.switch_to(index("index").unwrap_or(0)),
+            "moveTab" if a.str("window").is_some_and(|w| !w.is_empty()) => self.move_tab_to(ctx, a.str("window").unwrap()),
             "moveTab" => {
                 let to = match a.str("direction") {
                     Some("forward") => (self.active + 1).min(n - 1),
@@ -966,16 +1166,11 @@ impl App {
         if self.settings_changed.swap(false, Relaxed) {
             self.reload(ctx);
         }
-        let inbox: Vec<Vec<Action>> = self.server.as_ref().map_or(vec![], |s| std::mem::take(&mut *s.inbox.lock().unwrap()));
-        for list in inbox {
-            for a in &list {
-                self.run(ctx, a);
-            }
-            // Hiding the quake window mustn't bring it straight back
-            if !list.iter().all(|a| a.name == "quakeMode") {
-                ctx.send_viewport_cmd(ViewportCommand::Focus);
-            }
+        let inbox = self.server.as_ref().map_or(vec![], |s| std::mem::take(&mut *s.inbox.lock().unwrap()));
+        for m in inbox {
+            self.hear(ctx, m);
         }
+        self.move_offers_along(ctx);
         for a in std::mem::take(&mut self.pending) {
             self.run(ctx, &a);
         }
@@ -1415,16 +1610,19 @@ impl App {
         let mut x = bar.min.x + 8.0;
         let (mut switch, mut close, mut reorder, mut act) = (None, None, None, None);
         let pointer = ctx.input(|i| i.pointer.latest_pos());
+        self.tab_centers.clear();
         for (i, w) in widths.into_iter().enumerate() {
             let slot = Rect::from_min_max(pos2(x, bar.min.y + 7.0), pos2(x + w, bar.max.y));
             x += w;
+            self.tab_centers.push(slot.center().x);
             let t = &self.tabs[i];
             let (tid, active) = (t.id, i == self.active);
             let mut r = slot;
-            if let (Some((d, grab)), Some(p)) = (self.drag, pointer)
-                && d == tid
+            if let (Some(d), Some(p)) = (&mut self.drag, pointer)
+                && d.tab == tid
             {
-                let min = (p.x - grab).clamp(bar.min.x, (right - w).max(bar.min.x));
+                d.at = p;
+                let min = (p.x - d.grab).clamp(bar.min.x, (right - w).max(bar.min.x));
                 r = Rect::from_min_size(pos2(min, slot.min.y), slot.size());
                 let c = r.center().x;
                 if c < slot.min.x && i > 0 {
@@ -1440,7 +1638,7 @@ impl App {
             if resp.drag_started_by(egui::PointerButton::Primary)
                 && let Some(p) = resp.interact_pointer_pos()
             {
-                self.drag = Some((tid, p.x - slot.min.x));
+                self.drag = Some(Drag { tab: tid, grab: p.x - slot.min.x, at: p });
             }
             if resp.middle_clicked() {
                 close = Some(i);
@@ -1548,6 +1746,7 @@ impl App {
                     ("Change tab color...", Action::simple("openTabColorPicker")),
                     ("Rename tab", Action::simple("openTabRenamer")),
                     ("Duplicate tab", Action::simple("duplicateTab")),
+                    ("Move tab to new window", Action::new("moveTab", json!({ "window": "new" }))),
                     ("Split tab", Action::new("splitPane", json!({ "split": "auto", "splitMode": "duplicate" }))),
                     ("Export text", Action::simple("exportBuffer")),
                     ("Find", Action::simple("find")),
@@ -1568,7 +1767,19 @@ impl App {
             }
         }
         if self.drag.is_some() && !ctx.input(|i| i.pointer.primary_down()) {
-            self.drag = None;
+            let d = self.drag.take().unwrap();
+            // The pointer may have left by now, so go by where the button came up
+            let up = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::PointerButton { pos, pressed: false, .. } => Some(*pos),
+                    _ => None,
+                })
+            });
+            if !ctx.content_rect().contains(up.unwrap_or(d.at)) {
+                self.dropped_outside(&ctx, d.tab);
+            }
+        } else if self.drag.as_ref().is_some_and(|d| !ctx.content_rect().contains(d.at)) {
+            ctx.set_cursor_icon(CursorIcon::Grabbing);
         }
 
         // New tab, and its menu

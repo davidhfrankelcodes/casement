@@ -24,6 +24,7 @@ notify = "9"
 uuid = { version = "1", features = ["v4", "v5"] }
 open = "5"
 libc = "0.2"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }

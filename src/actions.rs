@@ -191,6 +191,8 @@ impl Action {
                     d => format!("Move focus {d}"),
                 };
             }
+            "moveTab" if s("window") == "new" => return "Move tab to a new window".into(),
+            "moveTab" if !s("window").is_empty() => return format!("Move tab to window {}", s("window")),
             "resizePane" | "swapPane" | "moveTab" => return format!("{base} {}", s("direction")),
             "findMatch" if s("direction") == "prev" => return "Find previous search match".into(),
             "copy" if self.args.len() == 1 && self.bool("singleLine").is_some() => {

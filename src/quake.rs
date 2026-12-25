@@ -66,6 +66,12 @@ fn eval(script: &str) -> Result<(), String> {
     if o.status.success() && text == "ok" { Ok(()) } else { Err(format!("Hyprland refused: {text}")) }
 }
 
+/// Hyprland only tells a window that the pointer is over it once the pointer moves, so after a drag
+/// ends, "move" it to where it already is.
+pub fn nudge_pointer() -> Result<(), String> {
+    eval("local p = hl.get_cursor_pos() hl.dispatch(hl.dsp.cursor.move({ x = p.x, y = p.y }))")
+}
+
 pub fn prepare() -> Result<(), String> {
     eval(&prepare_script())
 }

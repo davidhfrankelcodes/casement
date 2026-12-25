@@ -14,8 +14,10 @@ mod quake;
 mod session;
 mod settings;
 mod settings_ui;
+mod snapshot;
 mod state;
 mod text;
+mod transfer;
 mod tree;
 #[cfg(test)]
 mod ui_tests;
@@ -28,6 +30,14 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 fn main() -> ExitCode {
+    let adopted = match transfer::receive_from_parent() {
+        Some(Err(e)) => {
+            eprintln!("casement: could not take over the tab: {e}");
+            return ExitCode::FAILURE;
+        }
+        Some(Ok(a)) => Some(a),
+        None => None,
+    };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cwd = std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned());
     let mut cli = match cli::parse(&args, cwd.as_deref()) {
@@ -77,7 +87,7 @@ fn main() -> ExitCode {
         }
         ipc::Target::New(n) => name = n,
     }
-    match run(settings, cli, name) {
+    match run(settings, cli, name, adopted) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("casement: could not open a window: {e}");
@@ -109,7 +119,9 @@ fn summon(w: &ipc::Window, cli: &cli::Cli) -> ExitCode {
     }
 }
 
-fn run(settings: settings::Settings, cli: cli::Cli, name: String) -> Result<(), Box<dyn std::error::Error>> {
+type Adopted = Option<(transfer::Package, std::os::unix::net::UnixStream)>;
+
+fn run(settings: settings::Settings, cli: cli::Cli, name: String, adopted: Adopted) -> Result<(), Box<dyn std::error::Error>> {
     let g = &settings.globals;
     let mode = g.launch_mode;
     let (cols, rows) = cli.size.unwrap_or((g.initial_cols, g.initial_rows));
@@ -154,7 +166,13 @@ fn run(settings: settings::Settings, cli: cli::Cli, name: String) -> Result<(), 
             let server = ipc::Server::start(name, move || ctx.request_repaint())
                 .inspect_err(|e| eprintln!("casement: other instances can't reach this window: {e}"))
                 .ok();
-            Ok(Box::new(app::App::new(&cc.egui_ctx, settings, app_bridge, server, cli.actions, cli.focus || is_quake)))
+            let (tab, confirm) = adopted.unzip();
+            let app = app::App::new(&cc.egui_ctx, settings, app_bridge, server, cli.actions, cli.focus || is_quake, tab);
+            if let Some(mut s) = confirm {
+                use std::io::Write;
+                writeln!(s, "ok")?;
+            }
+            Ok(Box::new(app))
         }),
         &event_loop,
     );
