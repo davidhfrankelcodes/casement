@@ -27,6 +27,8 @@ use std::time::{Duration, Instant};
 use winit::keyboard::{Key, KeyCode, NamedKey};
 
 pub const TAB_BAR: f32 = 40.0;
+/// From the left of a 16 point icon to the text after it, in tabs, menus and settings.
+pub const ICON_STEP: f32 = 24.0;
 const ACCENT: Color32 = Color32::from_rgb(0x4C, 0xA0, 0xE0);
 const LAST: f64 = 1e6;
 
@@ -1869,11 +1871,11 @@ impl App {
                 if progress.0 == 3 {
                     ctx.request_repaint_after(Duration::from_millis(33));
                 }
-                left += 24.0;
+                left += ICON_STEP;
             } else if !theme.icon_hidden {
                 let icon = t.panes.get(&t.focus).map_or(Some("⚙".to_string()), |p| p.profile.icon.clone());
                 paint_profile_icon(&painter, &mut self.engine, ir, icon.as_deref(), fg);
-                left += 24.0;
+                left += ICON_STEP;
             }
             let t = &self.tabs[i];
             for (on, icon) in
@@ -2376,13 +2378,14 @@ fn menu_entries(ui: &mut Ui, list: &[crate::menu::Entry], s: &Settings, engine: 
             Profile { guid, name, icon, position } => {
                 let a = Action::new("newTab", json!({ "profile": guid }));
                 let shown = Action::new("newTab", json!({ "index": position }));
-                let text = if guid == default {
-                    egui::RichText::new(format!("       {name}")).strong()
-                } else {
-                    egui::RichText::new(format!("       {name}"))
-                };
+                // The placeholder color lets the button pick its own
+                let color = if guid == default { ui.visuals().strong_text_color() } else { Color32::PLACEHOLDER };
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let mut text = egui::text::LayoutJob::default();
+                text.append(name, ICON_STEP, egui::TextFormat::simple(font, color));
                 let r = ui.add(egui::Button::new(text).shortcut_text(s.actions.chord_text(&shown)));
-                let ir = Rect::from_center_size(pos2(r.rect.min.x + 18.0, r.rect.center().y), vec2(16.0, 16.0));
+                let ir =
+                    Rect::from_center_size(pos2(r.rect.min.x + ui.spacing().button_padding.x + 8.0, r.rect.center().y), vec2(16.0, 16.0));
                 paint_profile_icon(ui.painter(), engine, ir, icon.as_deref(), ui.visuals().text_color());
                 if r.clicked() {
                     *chosen = Some(a);
