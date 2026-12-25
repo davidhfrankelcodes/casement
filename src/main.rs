@@ -10,6 +10,7 @@ mod ipc;
 mod menu;
 mod palette;
 mod pane;
+mod quake;
 mod session;
 mod settings;
 mod settings_ui;
@@ -50,13 +51,24 @@ fn main() -> ExitCode {
     }
     let settings = settings::Settings::load();
 
+    if cli.quake {
+        cli.window = Some(quake::NAME.into());
+    }
+    let mut windows = ipc::windows();
+    if cli.window.is_none() {
+        // New tabs only go to the quake window when asked for by name
+        windows.retain(|w| !w.is_quake());
+    }
     let spec = cli
         .window
         .clone()
         .unwrap_or_else(|| if settings.globals.windowing_behavior == Windowing::UseNew { "new".into() } else { "0".into() });
     let mut name = String::new();
-    match ipc::resolve(&spec, &ipc::windows()) {
+    match ipc::resolve(&spec, &windows) {
         ipc::Target::Existing(w) => {
+            if w.is_quake() {
+                return summon(&w, &cli);
+            }
             let actions = if cli.actions.is_empty() { vec![Action::simple("newTab")] } else { cli.actions.clone() };
             match ipc::send(&w, &actions) {
                 Ok(()) => return ExitCode::SUCCESS,
@@ -69,6 +81,29 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("casement: could not open a window: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Show or toggle a quake window that is already running.
+fn summon(w: &ipc::Window, cli: &cli::Cli) -> ExitCode {
+    // With something to run, the window should end up visible
+    let toggle = cli.quake && cli.actions.is_empty();
+    let mut r = Ok(());
+    if !toggle {
+        let actions = if cli.actions.is_empty() { vec![Action::simple("newTab")] } else { cli.actions.clone() };
+        r = ipc::send(w, &actions).map_err(|e| e.to_string());
+    }
+    let r = r.and_then(|()| match w.pid() {
+        Some(pid) if quake::on_hyprland() => quake::show(if toggle { quake::Show::Toggle } else { quake::Show::On }, pid),
+        _ if toggle => ipc::send(w, &[Action::simple("quakeMode")]).map_err(|e| e.to_string()),
+        _ => Ok(()),
+    });
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("casement: quake window: {e}");
             ExitCode::FAILURE
         }
     }
@@ -98,6 +133,15 @@ fn run(settings: settings::Settings, cli: cli::Cli, name: String) -> Result<(), 
     if g.always_on_top {
         viewport = viewport.with_always_on_top();
     }
+    let is_quake = name == quake::NAME;
+    if is_quake {
+        viewport = viewport.with_app_id(quake::APP_ID).with_maximized(false).with_fullscreen(false).with_position([0.0, 0.0]);
+        if quake::on_hyprland()
+            && let Err(e) = quake::prepare()
+        {
+            eprintln!("casement: quake window: {e}");
+        }
+    }
     let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, persist_window: false, ..Default::default() };
     let bridge = Arc::new(input::Bridge::default());
     let app_bridge = bridge.clone();
@@ -110,7 +154,7 @@ fn run(settings: settings::Settings, cli: cli::Cli, name: String) -> Result<(), 
             let server = ipc::Server::start(name, move || ctx.request_repaint())
                 .inspect_err(|e| eprintln!("casement: other instances can't reach this window: {e}"))
                 .ok();
-            Ok(Box::new(app::App::new(&cc.egui_ctx, settings, app_bridge, server, cli.actions, cli.focus)))
+            Ok(Box::new(app::App::new(&cc.egui_ctx, settings, app_bridge, server, cli.actions, cli.focus || is_quake)))
         }),
         &event_loop,
     );

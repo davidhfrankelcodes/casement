@@ -13,7 +13,7 @@ use crate::settings::{
 use crate::settings_ui::SettingsUi;
 use crate::text::Engine;
 use crate::tree::{Dir, GAP, Node, PaneId};
-use crate::{cli, clip, state};
+use crate::{cli, clip, quake, state};
 use alacritty_terminal::grid::Scroll;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Key as EKey, Pos2, Rect, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
@@ -91,6 +91,8 @@ pub struct App {
     title: String,
     quitting: bool,
     was_focused: bool,
+    /// A quake window that has yet to be sized to its screen (Hyprland does this itself).
+    unsized_quake: bool,
     tiling: bool,
     saved: (Instant, String),
     area: Rect,
@@ -168,6 +170,7 @@ impl App {
             title: String::new(),
             quitting: false,
             was_focused: true,
+            unsized_quake: !quake::on_hyprland(),
             tiling: is_tiling(),
             saved: (Instant::now(), String::new()),
             area: Rect::from_min_size(Pos2::ZERO, vec2(960.0, 600.0)),
@@ -185,8 +188,8 @@ impl App {
         } else {
             startup
         };
-        let layout = st.layout.filter(|_| app.settings.globals.first_window_preference != FirstWindow::DefaultProfile);
-        let alone = cfg!(test) || ipc::windows().len() <= 1;
+        let layout = st.layout.filter(|_| !app.is_quake() && app.settings.globals.first_window_preference != FirstWindow::DefaultProfile);
+        let alone = cfg!(test) || ipc::windows().iter().filter(|w| !w.is_quake()).count() <= 1;
         if startup.is_empty()
             && alone
             && let Some(l) = layout
@@ -391,6 +394,7 @@ impl App {
 
     fn save_layout(&mut self, force: bool) {
         if cfg!(test)
+            || self.is_quake()
             || self.settings.globals.first_window_preference == FirstWindow::DefaultProfile
             || (!force && self.saved.0.elapsed() < Duration::from_secs(10))
         {
@@ -670,6 +674,7 @@ impl App {
                 let (id, name) = self.server.as_ref().map_or((0, String::new()), |s| (s.id, s.name.clone()));
                 self.toast(format!("Window {id}{}", if name.is_empty() { String::new() } else { format!(": {name}") }));
             }
+            "quakeMode" => self.quake_mode(ctx),
             "openAbout" => self.dialog = Some(Dialog::About),
             "toggleFullscreen" => {
                 let f = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -897,6 +902,31 @@ impl App {
         }
     }
 
+    fn is_quake(&self) -> bool {
+        self.server.as_ref().is_some_and(|s| s.name == quake::NAME)
+    }
+
+    /// Show or hide the quake window, which may be this one.
+    fn quake_mode(&mut self, ctx: &egui::Context) {
+        if cfg!(test) {
+            return;
+        }
+        if self.is_quake() && !quake::on_hyprland() {
+            let shown = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(shown));
+            if !shown {
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+            return;
+        }
+        match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--quake").spawn()) {
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+            }
+            Err(e) => self.toast(format!("Could not open the quake window: {e}")),
+        }
+    }
+
     fn rename_window(&mut self, name: String) {
         if let Some(s) = &mut self.server {
             s.name = name;
@@ -926,6 +956,13 @@ impl App {
 
     /// Everything that must happen even while the window is hidden.
     pub fn tick(&mut self, ctx: &egui::Context) {
+        if self.unsized_quake
+            && self.is_quake()
+            && let Some(m) = ctx.input(|i| i.viewport().monitor_size)
+        {
+            self.unsized_quake = false;
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(m.x, m.y / 2.0)));
+        }
         if self.settings_changed.swap(false, Relaxed) {
             self.reload(ctx);
         }
@@ -934,7 +971,10 @@ impl App {
             for a in &list {
                 self.run(ctx, a);
             }
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            // Hiding the quake window mustn't bring it straight back
+            if !list.iter().all(|a| a.name == "quakeMode") {
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
         }
         for a in std::mem::take(&mut self.pending) {
             self.run(ctx, &a);
@@ -1099,6 +1139,8 @@ impl App {
                 if let Some(s) = &self.server {
                     s.announce();
                 }
+            } else if self.settings.globals.auto_hide_window && self.is_quake() && quake::on_hyprland() {
+                std::thread::spawn(|| quake::show(quake::Show::Off, std::process::id()));
             } else if self.settings.globals.auto_hide_window {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }

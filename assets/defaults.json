@@ -108,6 +108,7 @@
         { "command": "openTabColorPicker", "id": "Terminal.OpenTabColorPicker" },
         { "command": "openTabRenamer", "id": "Terminal.OpenTabRenamer" },
         { "command": "openAbout", "id": "Terminal.OpenAboutDialog" },
+        { "command": "quakeMode", "id": "Terminal.QuakeMode" },
         { "command": "quit", "id": "Terminal.Quit" },
         { "command": "restoreLastClosed", "id": "Terminal.RestoreLastClosed" },
 
