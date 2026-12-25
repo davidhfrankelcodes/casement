@@ -2,6 +2,7 @@
 
 use crate::cli::split_words;
 use crate::settings::{Profile, expand};
+use crate::snapshot::Snapshot;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
@@ -14,10 +15,11 @@ use eframe::egui;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 pub type Term = alacritty_terminal::Term<Proxy>;
@@ -40,7 +42,7 @@ pub enum TermEvent {
     Exited(Result<i32, i32>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Outcome {
     Unknown,
     Ok,
@@ -65,7 +67,40 @@ pub struct Shared {
     mark_id: AtomicU32,
     exits: Mutex<HashMap<u32, Outcome>>,
     pub integrated: AtomicBool,
+    exit: Mutex<Exit>,
     ctx: egui::Context,
+}
+
+/// How the program ended, and who gets to hear about it.
+#[derive(Default)]
+struct Exit {
+    status: Option<Result<i32, i32>>,
+    /// Set once the session has moved to another window.
+    relay: Option<File>,
+}
+
+/// Everything about a session that another process needs to carry on with it.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct State {
+    pub screen: Snapshot,
+    pid: Option<i32>,
+    exited: bool,
+    status: Option<Result<i32, i32>>,
+    cwd: Option<String>,
+    progress: (u8, u8),
+    mark_id: u32,
+    exits: Vec<(u32, Outcome)>,
+    integrated: bool,
+    /// Output that was read but not shown yet.
+    unread: Vec<u8>,
+}
+
+/// The descriptors that go with a `State` whose program is still running.
+pub struct Fds {
+    pub pty: OwnedFd,
+    pub pidfd: OwnedFd,
+    /// Delivers the exit status, for as long as the process that can collect it is around.
+    pub status: OwnedFd,
 }
 
 #[derive(Clone)]
@@ -125,6 +160,7 @@ pub struct Session {
     pub size: GridSize,
     pub started: Instant,
     pub exited: bool,
+    reader: Option<(OwnedFd, JoinHandle<Vec<u8>>)>,
 }
 
 fn term_config(p: &Profile, word_delimiters: &str) -> Config {
@@ -152,6 +188,7 @@ impl Session {
             mark_id: AtomicU32::new(0),
             exits: Default::default(),
             integrated: AtomicBool::new(false),
+            exit: Default::default(),
             ctx: ctx.clone(),
         });
         let (tx, rx) = channel::<Vec<u8>>();
@@ -166,6 +203,7 @@ impl Session {
                 size,
                 started: Instant::now(),
                 exited: false,
+                reader: None,
             },
             rx,
         )
@@ -220,26 +258,18 @@ impl Session {
             let fl = libc::fcntl(fd, libc::F_GETFL);
             libc::fcntl(fd, libc::F_SETFL, fl & !libc::O_NONBLOCK);
         }
-        let dup = || pty.file().try_clone();
-        let (Ok(control), Ok(mut writer), Ok(reader)) = (dup(), dup(), dup()) else {
+        let pid = pty.child().id() as i32;
+        let started = pty.file().try_clone().and_then(|f| s.connect(f, rx, vec![]));
+        let Ok(drained) = started else {
             s.fail(&line, "out of file descriptors");
             return s;
         };
-        let pid = pty.child().id() as i32;
-        (s.pty, s.pid) = (Some(control), Some(pid));
-        std::thread::spawn(move || {
-            while let Ok(b) = rx.recv() {
-                if writer.write_all(&b).is_err() {
-                    break;
-                }
-            }
-        });
-        let drained = Arc::new(AtomicBool::new(false));
-        let (term, shared, done) = (s.term.clone(), s.shared.clone(), drained.clone());
-        std::thread::spawn(move || {
-            read_loop(reader, &term, &shared);
-            done.store(true, Relaxed);
-        });
+        s.pid = Some(pid);
+        // `pty` stays around to collect the exit status, but mustn't keep the terminal open: the
+        // session may move to another window, and closing it there has to hang up the program.
+        if let Ok(null) = File::open("/dev/null") {
+            unsafe { libc::dup3(null.as_raw_fd(), fd, libc::O_CLOEXEC) };
+        }
         let shared = s.shared.clone();
         std::thread::spawn(move || {
             // Wait without reaping, so the pid stays ours until `pty` is dropped.
@@ -250,16 +280,116 @@ impl Session {
                 }
             }
             let status = unsafe { info.si_status() };
-            // Let the last output land first. A background job may hold the PTY open, so don't wait for long.
-            for _ in 0..20 {
-                if drained.load(Relaxed) {
+            shared.ended(if info.si_code == libc::CLD_EXITED { Ok(status) } else { Err(status) }, &drained);
+            drop(pty);
+        });
+        s
+    }
+
+    /// Start moving bytes between a PTY and the screen. The result turns true when output has ended.
+    fn connect(&mut self, pty: File, rx: Receiver<Vec<u8>>, unread: Vec<u8>) -> std::io::Result<Arc<AtomicBool>> {
+        let (mut writer, reader) = (pty.try_clone()?, pty.try_clone()?);
+        let (stopped, stop) = std::io::pipe()?;
+        std::thread::spawn(move || {
+            while let Ok(b) = rx.recv() {
+                if writer.write_all(&b).is_err() {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            shared.events.lock().unwrap().push(TermEvent::Exited(if info.si_code == libc::CLD_EXITED { Ok(status) } else { Err(status) }));
-            shared.ctx.request_repaint();
-            drop(pty);
+        });
+        let drained = Arc::new(AtomicBool::new(false));
+        let (term, shared, done) = (self.term.clone(), self.shared.clone(), drained.clone());
+        let thread = std::thread::spawn(move || {
+            let rest = read_loop(reader, &stopped.into(), unread, &term, &shared);
+            done.store(true, Relaxed);
+            rest
+        });
+        self.pty = Some(pty);
+        self.reader = Some((stop.into(), thread));
+        Ok(drained)
+    }
+
+    /// Let go of the program without disturbing it, so another window can take over.
+    /// On failure nothing has changed.
+    pub fn detach(mut self) -> Result<(State, Option<Fds>), (Box<Self>, String)> {
+        let mut fds = None;
+        let mut unread = vec![];
+        // Once the status is known the pid may be gone, and there is only the screen to move
+        let ended = self.exited || self.shared.exit.lock().unwrap().status.is_some();
+        let mut relay = None;
+        if let (Some(pid), false) = (self.pid, ended) {
+            let ready = (|| {
+                let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+                if pidfd < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let pidfd = unsafe { OwnedFd::from_raw_fd(pidfd) };
+                let pty = self.pty.as_ref().ok_or(std::io::ErrorKind::NotFound)?.try_clone()?.into();
+                let (status, relay) = std::io::pipe()?;
+                Ok((Fds { pty, pidfd, status: status.into() }, File::from(OwnedFd::from(relay))))
+            })();
+            match ready {
+                Ok((f, r)) => (fds, relay) = (Some(f), Some(r)),
+                Err(e) => return Err((Box::new(self), e.to_string())),
+            }
+        }
+        if let Some((stop, thread)) = self.reader.take() {
+            drop(stop);
+            unread = thread.join().unwrap_or_default();
+        }
+        if relay.is_some() {
+            let mut exit = self.shared.exit.lock().unwrap();
+            if exit.status.is_none() {
+                exit.relay = relay;
+            } else {
+                fds = None;
+            }
+        }
+        // From here on, dropping this session must not hang up the program
+        self.pty = None;
+        let status = self.shared.exit.lock().unwrap().status.filter(|_| !self.exited);
+        let state = State {
+            screen: Snapshot::take(&mut self.term.lock()),
+            pid: self.pid.filter(|_| fds.is_some()),
+            exited: self.exited,
+            status,
+            cwd: self.shared.cwd.lock().unwrap().clone(),
+            progress: *self.shared.progress.lock().unwrap(),
+            mark_id: self.shared.mark_id.load(Relaxed),
+            exits: self.shared.exits.lock().unwrap().iter().map(|(k, v)| (*k, *v)).collect(),
+            integrated: self.shared.integrated.load(Relaxed),
+            unread,
+        };
+        Ok((state, fds))
+    }
+
+    /// Carry on with a program that another session let go of.
+    pub fn attach(p: &Profile, word_delimiters: &str, state: State, fds: Option<Fds>, cell: (u16, u16), ctx: &egui::Context) -> Self {
+        let size = GridSize { cols: state.screen.cols, rows: state.screen.rows };
+        let (mut s, rx) = Self::blank(p, word_delimiters, size, cell, ctx);
+        state.screen.restore(&mut s.term.lock());
+        *s.shared.cwd.lock().unwrap() = state.cwd;
+        *s.shared.progress.lock().unwrap() = state.progress;
+        s.shared.mark_id.store(state.mark_id, Relaxed);
+        s.shared.integrated.store(state.integrated, Relaxed);
+        s.shared.exits.lock().unwrap().extend(state.exits);
+        s.exited = state.exited;
+        if let Some(r) = state.status {
+            s.shared.ended(r, &AtomicBool::new(true));
+        }
+        let Some(fds) = fds else { return s };
+        s.pid = state.pid;
+        let drained = match s.connect(fds.pty.into(), rx, state.unread) {
+            Ok(d) => d,
+            Err(e) => {
+                s.fail("the moved tab", &e.to_string());
+                return s;
+            }
+        };
+        let shared = s.shared.clone();
+        std::thread::spawn(move || {
+            let r = await_exit(fds.status.into(), &fds.pidfd);
+            shared.ended(r, &drained);
         });
         s
     }
@@ -400,6 +530,64 @@ impl Session {
     }
 }
 
+impl Shared {
+    /// The program has ended with this status, or signal.
+    fn ended(&self, r: Result<i32, i32>, drained: &AtomicBool) {
+        // Let the last output land first. A background job may hold the PTY open, so don't wait for long.
+        for _ in 0..20 {
+            if drained.load(Relaxed) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut exit = self.exit.lock().unwrap();
+        exit.status = Some(r);
+        if let Some(f) = &mut exit.relay {
+            let (kind, n) = match r {
+                Ok(n) => (0u8, n),
+                Err(n) => (1, n),
+            };
+            let _ = f.write_all(&[&[kind][..], &n.to_ne_bytes()].concat());
+            return;
+        }
+        self.events.lock().unwrap().push(TermEvent::Exited(r));
+        self.ctx.request_repaint();
+    }
+}
+
+/// Wait for a program that isn't our child. Its parent sends the status, unless that is gone by
+/// then, in which case the kernel is asked.
+fn await_exit(mut status: File, pidfd: &OwnedFd) -> Result<i32, i32> {
+    let mut b = [0u8; 5];
+    if status.read_exact(&mut b).is_ok() {
+        let n = i32::from_ne_bytes([b[1], b[2], b[3], b[4]]);
+        return if b[0] == 0 { Ok(n) } else { Err(n) };
+    }
+    let mut p = libc::pollfd { fd: pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    while unsafe { libc::poll(&mut p, 1, -1) } < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {}
+    // struct pidfd_info, as of its first version. The status appears once init has reaped the program.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Info {
+        mask: u64,
+        cgroup: u64,
+        ids: [u32; 11],
+        exit_code: i32,
+    }
+    const GET_INFO: u64 = 3 << 30 | (size_of::<Info>() as u64) << 16 | 0xFF << 8 | 11;
+    const EXIT: u64 = 1 << 3;
+    for _ in 0..20 {
+        let mut i = Info { mask: EXIT, ..Default::default() };
+        if unsafe { libc::ioctl(pidfd.as_raw_fd(), GET_INFO as _, &mut i) } == 0 && i.mask & EXIT != 0 {
+            let c = i.exit_code;
+            return if libc::WIFSIGNALED(c) { Err(libc::WTERMSIG(c)) } else { Ok(libc::WEXITSTATUS(c)) };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Kernels before 6.15 can't say
+    Ok(0)
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         if let (Some(f), Some(pid)) = (&self.pty, self.pid.filter(|_| !self.exited)) {
@@ -414,16 +602,65 @@ impl Drop for Session {
     }
 }
 
-fn read_loop(mut file: File, term: &FairMutex<Term>, shared: &Shared) {
+/// Show output until it ends, or until the other end of `stop` closes. In that case, returns output
+/// that was read but not shown, because the parser couldn't be left in the middle of a sequence.
+fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<Term>, shared: &Shared) -> Vec<u8> {
     let mut buf = vec![0u8; 1 << 16];
     let mut parser: Processor = Processor::new();
     let mut scanner = Scanner::default();
+    let show = |parser: &mut Processor, scanner: &mut Scanner, data: &[u8]| {
+        {
+            let mut t = term.lock();
+            let mut from = 0;
+            for (end, osc) in scanner.scan(data) {
+                parser.advance(&mut *t, &data[from..end]);
+                from = end;
+                handle_osc(&osc, &mut t, shared);
+            }
+            parser.advance(&mut *t, &data[from..]);
+        }
+        shared.generation.fetch_add(1, Relaxed);
+        shared.ctx.request_repaint();
+    };
+    if !unread.is_empty() {
+        show(&mut parser, &mut scanner, &unread);
+    }
+    let pty = file.as_raw_fd();
+    let poll = |stop_fd: i32, timeout: i32| {
+        let fd = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let mut p = [fd(pty), fd(stop_fd)];
+        unsafe { libc::poll(p.as_mut_ptr(), 2, timeout) };
+        (p[0].revents != 0, p[1].revents != 0)
+    };
+    let mut stopping = 0;
     loop {
+        if stopping > 0 {
+            // Nothing more to read means the last sequence is complete, unless it visibly isn't
+            let wait = if scanner.state == Scan::Ground { 0 } else { 50 };
+            if stopping > 64 || !poll(-1, wait).0 {
+                parser.stop_sync(&mut *term.lock());
+                return vec![];
+            }
+            stopping += 1;
+        } else if !parser.sync_timeout().pending_timeout() {
+            let (data, stop) = poll(stop.as_raw_fd(), -1);
+            if stop {
+                stopping = 1;
+                continue;
+            }
+            if !data {
+                continue;
+            }
+        }
         // While a synchronized update is open, wake up at its deadline even if nothing arrives.
         if parser.sync_timeout().pending_timeout() {
             let left = parser.sync_timeout().sync_timeout().map_or(0, |t| t.saturating_duration_since(Instant::now()).as_millis() as i32);
-            let mut p = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            if unsafe { libc::poll(&mut p, 1, left + 1) } == 0 {
+            let (data, stop) = poll(stop.as_raw_fd(), left + 1);
+            if stop && stopping == 0 {
+                stopping = 1;
+                continue;
+            }
+            if !data {
                 parser.stop_sync(&mut *term.lock());
                 shared.generation.fetch_add(1, Relaxed);
                 shared.ctx.request_repaint();
@@ -431,23 +668,24 @@ fn read_loop(mut file: File, term: &FairMutex<Term>, shared: &Shared) {
             }
         }
         let n = match file.read(&mut buf) {
-            Ok(0) => return,
+            Ok(0) => return vec![],
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return,
+            Err(_) => return vec![],
         };
+        // A program that never pauses can be interrupted after any line
+        if stopping > 0
+            && let Some(i) = buf[..n].iter().rposition(|b| *b == b'\n')
         {
-            let mut t = term.lock();
-            let mut from = 0;
-            for (end, osc) in scanner.scan(&buf[..n]) {
-                parser.advance(&mut *t, &buf[from..end]);
-                from = end;
-                handle_osc(&osc, &mut t, shared);
+            show(&mut parser, &mut scanner, &buf[..=i]);
+            if scanner.state == Scan::Ground {
+                parser.stop_sync(&mut *term.lock());
+                return buf[i + 1..n].to_vec();
             }
-            parser.advance(&mut *t, &buf[from..n]);
+            show(&mut parser, &mut scanner, &buf[i + 1..n]);
+            continue;
         }
-        shared.generation.fetch_add(1, Relaxed);
-        shared.ctx.request_repaint();
+        show(&mut parser, &mut scanner, &buf[..n]);
     }
 }
 
@@ -594,7 +832,7 @@ impl Scanner {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::settings::Settings;
     use std::time::Duration;
@@ -688,5 +926,107 @@ mod tests {
         }
         s.clear_marks();
         assert!(s.marks(&s.term.lock()).is_empty());
+    }
+
+    /// What moving to another window does: pack, serialize, unpack, carry on.
+    fn moved(s: Session) -> Session {
+        let (state, fds) = s.detach().unwrap_or_else(|(_, e)| panic!("{e}"));
+        let bytes = postcard::to_stdvec(&state).unwrap();
+        let p = Settings::from_text("/x".into(), "{}".into()).profiles[0].clone();
+        Session::attach(&p, " ", postcard::from_bytes(&bytes).unwrap(), fds, (8, 16), &egui::Context::default())
+    }
+    fn see(s: &Session, what: &str) {
+        let t = Instant::now();
+        while !s.text().contains(what) {
+            assert!(t.elapsed() < Duration::from_secs(10), "waiting for {what:?} in:\n{}", s.text());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_moved_program_keeps_running_and_reports_its_exit() {
+        let s = run("sh -c 'seq 1 50; echo ready; read a; echo got $a; read b; exit 7'");
+        see(&s, "ready");
+        let before = s.text();
+        let s = moved(s);
+        assert_eq!(s.text(), before);
+        s.write("one\n");
+        see(&s, "got one");
+        let mut s = moved(moved(s));
+        s.resize(GridSize { cols: 30, rows: 5 }, (8, 16));
+        assert!(s.text().starts_with("1\n2\n"));
+        s.write("two\n");
+        assert_eq!(wait_exit(&s), Ok(7));
+    }
+
+    #[test]
+    fn moving_loses_no_output() {
+        let mut s = run(r#"sh -c 'i=0; while [ $i -lt 60000 ]; do i=$((i+1)); printf "\033[3%dmn%dé\033[m\n" $((i%8)) $i; done; read x'"#);
+        for n in [500, 20000, 40000] {
+            see(&s, "n");
+            let t = Instant::now();
+            let last =
+                |s: &Session| s.text().lines().rev().find_map(|l| l.strip_prefix('n')?.strip_suffix('é')?.parse::<u32>().ok()).unwrap_or(0);
+            while last(&s) < n {
+                assert!(t.elapsed() < Duration::from_secs(20));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            s = moved(s);
+        }
+        see(&s, "n60000é");
+        let nums: Vec<u32> = s
+            .text()
+            .lines()
+            .map(|l| l.strip_prefix('n').and_then(|l| l.strip_suffix('é')).unwrap_or_else(|| panic!("{l:?}")).parse().unwrap())
+            .collect();
+        assert!(nums.len() > 5000 && nums.windows(2).all(|w| w[1] == w[0] + 1));
+    }
+
+    #[test]
+    fn moving_keeps_modes_colors_marks_and_both_screens() {
+        let script = r"printf '\033]133;A\007$ \033]133;B\007cmd\033]133;C\007\nshell text\n\033]133;D;1\007\033]133;A\007\033[31;1mred\033[4 q\033[?2004h\033]10;#102030\007\033[?1049h\033[2J\033[3;5Hfull 漢字\033[?1h\033[?1002h\033[?1006h\033[?25l\033[>5u'; read x; printf '\033[<u\033[?1049l'; read x";
+        let s = run(&format!("sh -c {}", crate::cli::quote(script)));
+        see(&s, "漢字");
+        std::thread::sleep(Duration::from_millis(50));
+        let look = |s: &Session| {
+            let t = s.term.lock();
+            let c = &t.grid().cursor;
+            let cells: Vec<_> = t.grid().iter_from(Point::new(t.topmost_line() - 1, t.last_column())).map(|c| c.cell.clone()).collect();
+            (*t.mode(), c.point, c.template.clone(), cells, t.colors()[256], t.cursor_style())
+        };
+        let before = look(&s);
+        assert!(before.0.contains(TermMode::ALT_SCREEN | TermMode::MOUSE_DRAG | TermMode::DISAMBIGUATE_ESC_CODES));
+        let s = moved(s);
+        assert!(before == look(&s));
+        s.write("\n");
+        see(&s, "shell text");
+        let t = s.term.lock();
+        let m = s.marks(&t);
+        assert_eq!(m.iter().map(|m| m.outcome).collect::<Vec<_>>(), [Outcome::Failed, Outcome::Unknown]);
+        assert_eq!(*t.mode() & TermMode::KITTY_KEYBOARD_PROTOCOL, TermMode::NONE);
+        assert!(t.grid().cursor.template.flags.contains(alacritty_terminal::term::cell::Flags::BOLD));
+    }
+
+    #[test]
+    fn a_program_that_ends_during_the_move_still_reports_it() {
+        for ms in [0, 2, 5, 10, 20] {
+            let s = run(&format!("sh -c 'sleep 0.0{ms:02}; exit 4'"));
+            std::thread::sleep(Duration::from_millis(ms + 3));
+            assert_eq!(wait_exit(&moved(s)), Ok(4), "{ms}");
+        }
+    }
+
+    #[test]
+    fn closing_a_moved_session_ends_everything_in_it() {
+        // The shell ignores the signal sent to it, so only the terminal closing can end the read
+        let s = run("sh -c 'trap \"\" HUP; echo up; read x; echo done >&2; exec sleep 0.01'");
+        see(&s, "up");
+        let pid = s.pid.unwrap();
+        drop(moved(s));
+        let t = Instant::now();
+        while std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z")) {
+            assert!(t.elapsed() < Duration::from_secs(5), "still running");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }

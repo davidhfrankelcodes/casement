@@ -2,8 +2,9 @@
 //! Each window is a process that owns a socket and a small info file next to it.
 
 use crate::actions::Action;
+use crate::transfer::{self, Package};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -81,20 +82,63 @@ pub fn resolve(spec: &str, windows: &[Window]) -> Target {
     }
 }
 
-pub fn send(w: &Window, actions: &[Action]) -> std::io::Result<()> {
+pub enum Message {
+    Run(Vec<Action>),
+    /// The window of this process has a tab that was dropped outside it. Is the pointer here?
+    Offer(u32),
+    /// The window of this process has the pointer, and wants the tab we offered.
+    Claim(u32),
+    Adopt(Package),
+}
+
+fn say(w: &Window, v: &Value) -> std::io::Result<()> {
     let mut s = UnixStream::connect(&w.sock)?;
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
-    writeln!(s, "{}", Value::Array(actions.iter().map(Action::to_json).collect()))?;
-    let mut ack = String::new();
-    BufReader::new(s).read_line(&mut ack)?;
+    writeln!(s, "{v}")?;
+    let ack = transfer::read_line(&mut s)?;
     if ack.trim() == "ok" { Ok(()) } else { Err(std::io::Error::other(ack.trim().to_string())) }
+}
+
+pub fn send(w: &Window, actions: &[Action]) -> std::io::Result<()> {
+    say(w, &Value::Array(actions.iter().map(Action::to_json).collect()))
+}
+
+pub fn offer(w: &Window) -> std::io::Result<()> {
+    say(w, &json!({ "offer": std::process::id() }))
+}
+
+pub fn claim(w: &Window) -> std::io::Result<()> {
+    say(w, &json!({ "claim": std::process::id() }))
+}
+
+pub fn give(w: &Window, p: &Package) -> std::io::Result<()> {
+    transfer::send(&mut UnixStream::connect(&w.sock)?, p)
+}
+
+fn hear(s: &mut UnixStream) -> Result<Option<Message>, String> {
+    let line = transfer::read_line(s).map_err(|e| e.to_string())?;
+    if line.is_empty() {
+        return Ok(None);
+    }
+    let v: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    let pid = |k: &str| v.get(k).and_then(Value::as_u64).map(|p| p as u32);
+    if let Some(a) = v.as_array() {
+        return a.iter().map(Action::from_json).collect::<Result<_, _>>().map(|a| Some(Message::Run(a)));
+    } else if let Some(p) = pid("offer") {
+        return Ok(Some(Message::Offer(p)));
+    } else if let Some(p) = pid("claim") {
+        return Ok(Some(Message::Claim(p)));
+    } else if v == transfer::hello() {
+        return transfer::receive(s).map(|p| Some(Message::Adopt(p))).map_err(|e| e.to_string());
+    }
+    Err("that window runs a different version of Casement".into())
 }
 
 pub struct Server {
     pub id: u64,
     pub name: String,
     base: PathBuf,
-    pub inbox: Arc<Mutex<Vec<Vec<Action>>>>,
+    pub inbox: Arc<Mutex<Vec<Message>>>,
 }
 
 impl Server {
@@ -108,26 +152,20 @@ impl Server {
         let sock = base.with_extension("sock");
         let _ = std::fs::remove_file(&sock);
         let l = UnixListener::bind(&sock)?;
-        let inbox: Arc<Mutex<Vec<Vec<Action>>>> = Default::default();
+        let inbox: Arc<Mutex<Vec<Message>>> = Default::default();
         let queue = inbox.clone();
         std::thread::spawn(move || {
-            for s in l.incoming().flatten() {
+            for mut s in l.incoming().flatten() {
                 let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut line = String::new();
-                let Ok(mut out) = s.try_clone() else { continue };
-                if BufReader::new(s).read_line(&mut line).unwrap_or(0) == 0 {
-                    continue;
-                }
-                let parsed = serde_json::from_str::<Vec<Value>>(&line)
-                    .map_err(|e| e.to_string())
-                    .and_then(|v| v.iter().map(Action::from_json).collect::<Result<Vec<_>, _>>());
-                let _ = match parsed {
-                    Ok(a) => {
-                        queue.lock().unwrap().push(a);
+                let _ = match hear(&mut s) {
+                    Ok(None) => continue,
+                    Ok(Some(m)) => {
+                        let r = writeln!(s, "ok");
+                        queue.lock().unwrap().push(m);
                         wake();
-                        writeln!(out, "ok")
+                        r
                     }
-                    Err(e) => writeln!(out, "{e}"),
+                    Err(e) => writeln!(s, "{e}"),
                 };
             }
         });

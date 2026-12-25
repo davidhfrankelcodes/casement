@@ -50,6 +50,14 @@ Values are looked up in the profile, then `profiles.defaults`, then the built-in
 `ctrl+v` is left to programs, since vim and shells use it. To paste with it as Windows
 Terminal does, add `{ "keys": "ctrl+v", "id": "Terminal.PasteFromClipboard" }` to `keybindings`.
 
+## Moving tabs between windows
+
+Drag a tab onto another Casement window, or drop it anywhere else to give it a window of its own.
+Its programs keep running, and its panes and scrollback come along. "Move tab to new window" in the
+tab's menu does the same, as does the `moveTab` action with a `window`: `"new"`, a name or an id.
+
+Both windows have to run the same version of Casement. The settings tab can't be moved.
+
 ## Command line
 
 Same shape as `wt`:
@@ -93,7 +101,7 @@ Leave the snippet out in that case.
 
 ## Not the same as Windows Terminal
 
-Missing so far: `globalSummon` for windows other than the quake one, dragging tabs between windows, sixel
+Missing so far: `globalSummon` for windows other than the quake one, sixel
 images, custom pixel shaders, the suggestions UI, `snippets`, JSON fragment extensions,
 `experimental.colorSelection`, restoring buffer contents, and the tray icon.
 

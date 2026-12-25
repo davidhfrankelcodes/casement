@@ -2,7 +2,7 @@
 
 use crate::clip;
 use crate::input::{self, KeyEv};
-use crate::session::{GridSize, Mark, Outcome, Session, Term, TermEvent, is_mark_uri};
+use crate::session::{self, Fds, GridSize, Mark, Outcome, Session, Term, TermEvent, is_mark_uri};
 use crate::settings::{Profile, ScrollbarState, Settings, Stretch, expand};
 use crate::text::{Draw, Engine, Look};
 use crate::tree::PaneId;
@@ -69,6 +69,17 @@ pub struct Pane {
     pub menu_at: Option<Pos2>,
 }
 
+/// The parts of a pane that move with it to another window.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct State {
+    session: session::State,
+    zoom: f32,
+    opacity: Option<f32>,
+    effects: bool,
+    read_only: bool,
+    app_title: Option<String>,
+}
+
 pub struct ViewEnv<'a> {
     pub engine: &'a mut Engine,
     pub settings: &'a Settings,
@@ -85,6 +96,33 @@ pub fn scroll_mode(t: &Term) -> TermMode {
 impl Pane {
     pub fn new(id: PaneId, profile: Profile, s: &Settings, size: GridSize, cwd: Option<&str>, ctx: &egui::Context) -> Self {
         let session = Session::spawn(&profile, &s.globals.word_delimiters, size, (8, 16), cwd, ctx);
+        Self::with_session(id, profile, session)
+    }
+
+    /// Everything needed to carry on with this pane in another window. On failure it is unchanged.
+    pub fn detach(mut self) -> Result<(State, Option<Fds>), (Box<Self>, String)> {
+        for e in self.session.shared.events.lock().unwrap().iter() {
+            if let TermEvent::Title(t) = e {
+                self.app_title = t.clone();
+            }
+        }
+        let Pane { id, profile, session, zoom, opacity, effects, read_only, app_title, .. } = self;
+        match session.detach() {
+            Ok((session, fds)) => Ok((State { session, zoom, opacity, effects, read_only, app_title }, fds)),
+            Err((session, e)) => {
+                let p = Pane { zoom, opacity, effects, read_only, app_title, ..Self::with_session(id, profile, *session) };
+                Err((Box::new(p), e))
+            }
+        }
+    }
+
+    pub fn attach(id: PaneId, profile: Profile, s: &Settings, state: State, fds: Option<Fds>, ctx: &egui::Context) -> Self {
+        let session = Session::attach(&profile, &s.globals.word_delimiters, state.session, fds, (8, 16), ctx);
+        let State { zoom, opacity, effects, read_only, app_title, .. } = state;
+        Pane { zoom, opacity, effects, read_only, app_title, ..Self::with_session(id, profile, session) }
+    }
+
+    fn with_session(id: PaneId, profile: Profile, session: Session) -> Self {
         let now = Instant::now();
         let mut p = Pane {
             id,

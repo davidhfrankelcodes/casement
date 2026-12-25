@@ -35,7 +35,8 @@ fn start_with(extra: Value, size: Vec2) -> Ui {
     let h = Harness::builder().with_size(size).with_pixels_per_point(1.5).allow_missing_glyphs().wgpu().build_ui_state(
         move |ui, app: &mut Option<App>| {
             let ctx = ui.ctx().clone();
-            let app = app.get_or_insert_with(|| App::new(&ctx, settings.take().unwrap(), Arc::new(Bridge::default()), None, vec![], false));
+            let app =
+                app.get_or_insert_with(|| App::new(&ctx, settings.take().unwrap(), Arc::new(Bridge::default()), None, vec![], false, None));
             app.tick(&ctx);
             app.ui(ui);
         },
@@ -421,4 +422,58 @@ fn untrimmed_block_selection_keeps_its_width() {
     let text = crate::clip::get(&u.h.ctx).unwrap();
     let lens: Vec<usize> = text.lines().map(|l| l.len()).collect();
     assert!(lens.len() == 2 && lens[0] == lens[1] && lens[0] > 2 && text.starts_with("ab "), "{text:?}");
+}
+
+#[test]
+fn a_tab_moves_through_a_socket_with_its_panes() {
+    let mut u = start(json!({}));
+    u.see("$");
+    u.type_line("X=kept; echo le''ft");
+    u.see("left");
+    u.run("splitPane", json!({ "split": "right", "commandline": "cat" }));
+    u.type_line("typed");
+    u.see("typed\ntyped");
+    u.run("renameTab", json!({ "title": "moving" }));
+    u.run("newTab", json!({}));
+    let ctx = u.h.ctx.clone();
+    let p = u.app().detach_tab(&ctx, 0).unwrap();
+    assert_eq!(u.app().tabs.len(), 1);
+
+    let (mut a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+    let receiver = std::thread::spawn(move || {
+        assert_eq!(crate::transfer::read_line(&mut b).unwrap(), crate::transfer::hello().to_string());
+        let p = crate::transfer::receive(&mut b).unwrap();
+        std::io::Write::write_all(&mut b, b"ok\n").unwrap();
+        p
+    });
+    crate::transfer::send(&mut a, &p).unwrap();
+    drop(p);
+    u.app().adopt(&ctx, receiver.join().unwrap(), Some(0));
+    u.steps(3);
+
+    assert_eq!((u.app().tabs.len(), u.app().active, u.app().tabs[0].title()), (2, 0, "moving".into()));
+    assert_eq!(u.app().tabs[0].panes.len(), 2);
+    // The focused pane is still cat, and the other is still the same shell
+    u.type_line("again");
+    u.see("again\nagain");
+    u.press("alt+left");
+    u.type_line("echo $X-$((40+2))");
+    u.see("kept-42");
+    u.type_line("exit");
+    u.until("the pane to close", |a| a.tabs[0].panes.len() == 1);
+}
+
+#[test]
+fn a_refused_tab_can_be_taken_back() {
+    let mut u = start(json!({}));
+    u.see("$");
+    let ctx = u.h.ctx.clone();
+    let p = u.app().detach_tab(&ctx, 0).unwrap();
+    let (mut a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+    std::io::Write::write_all(&mut b, b"that window runs a different version of Casement\n").unwrap();
+    assert!(crate::transfer::send(&mut a, &p).unwrap_err().to_string().contains("different version"));
+    u.app().adopt(&ctx, p, Some(0));
+    u.steps(2);
+    u.type_line("echo ba''ck");
+    u.see("back");
 }

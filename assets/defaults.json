@@ -138,6 +138,7 @@
         { "command": { "action": "switchToTab", "index": 4294967295 }, "id": "Terminal.SwitchToLastTab" },
         { "command": { "action": "moveTab", "direction": "forward" }, "id": "Terminal.MoveTabForward" },
         { "command": { "action": "moveTab", "direction": "backward" }, "id": "Terminal.MoveTabBackward" },
+        { "command": { "action": "moveTab", "window": "new" }, "id": "Terminal.MoveTabToNewWindow" },
         { "command": "closeTab", "id": "Terminal.CloseTab" },
         { "command": "closeOtherTabs", "id": "Terminal.CloseOtherTabs" },
         { "command": "closeTabsAfter", "id": "Terminal.CloseTabsAfter" },
