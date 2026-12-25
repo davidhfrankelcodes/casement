@@ -308,11 +308,10 @@ impl Engine {
         let mut front = back.clone();
         let mut extra: Vec<egui::Shape> = vec![];
 
-        let content = term.renderable_content();
-        let cursor_row = content.cursor.point.line.0 + offset;
-        let cursor_visible =
-            d.cursor && content.cursor.shape != AnsiCursor::Hidden && cursor_row >= 0 && cursor_row < term.screen_lines() as i32;
-        let shape = match content.cursor.shape {
+        let (cursor, cursor_shape) = crate::session::cursor(term);
+        let cursor_row = cursor.line.0 + offset;
+        let cursor_visible = d.cursor && cursor_shape != AnsiCursor::Hidden && cursor_row >= 0 && cursor_row < term.screen_lines() as i32;
+        let shape = match cursor_shape {
             AnsiCursor::Block => CursorShape::FilledBox,
             AnsiCursor::Beam => CursorShape::Bar,
             AnsiCursor::Underline => CursorShape::Underscore,
@@ -348,7 +347,7 @@ impl Engine {
                         bg = Some(if h.2 { Rgb { r: 255, g: 150, b: 50 } } else { Rgb { r: 255, g: 230, b: 100 } });
                         fg = Rgb { r: 0, g: 0, b: 0 };
                     }
-                    if cursor_visible && row as i32 == cursor_row && c == content.cursor.point.column.0 && shape == CursorShape::FilledBox {
+                    if cursor_visible && row as i32 == cursor_row && c == cursor.column.0 && shape == CursorShape::FilledBox {
                         fg = colors.bg;
                     }
                     fgs[c] = rgb32(fg);
@@ -424,7 +423,7 @@ impl Engine {
         }
 
         if cursor_visible {
-            let p = content.cursor.point;
+            let p = cursor;
             let cell = &grid[p];
             let w = if cell.flags.contains(Flags::WIDE_CHAR) { m.w * 2.0 } else { m.w };
             let (x, y) = (o.x + p.column.0 as f32 * m.w, o.y + cursor_row as f32 * m.h);

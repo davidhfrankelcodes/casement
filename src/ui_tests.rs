@@ -522,3 +522,474 @@ fn a_window_comes_back_with_its_text() {
     u.see("al2ive");
     u.shot("restored");
 }
+
+// ---- Bugs found by looking for them ----
+
+impl Ui {
+    /// A key going down or up, as the real event loop reports it.
+    fn key(&mut self, key: Key, code: winit::keyboard::KeyCode, mods: &str, pressed: bool) {
+        let mods = crate::actions::Mods { ctrl: mods.contains('c'), alt: mods.contains('a'), shift: mods.contains('s'), win: false };
+        let mut e = KeyEv::press(key, mods);
+        (e.pressed, e.code) = (pressed, Some(code));
+        e.shared = !self.app().bridge.capture.load(std::sync::atomic::Ordering::Relaxed);
+        self.app().bridge.push(e);
+        self.steps(2);
+    }
+    fn button(&mut self, at: egui::Pos2, button: egui::PointerButton, pressed: bool, m: Modifiers) {
+        self.h.event_modifiers(egui::Event::PointerMoved(at), m);
+        self.h.event_modifiers(egui::Event::PointerButton { pos: at, button, pressed, modifiers: m }, m);
+        self.steps(2);
+    }
+    /// Run a program that turns on `modes` and shows the bytes it gets.
+    fn show_input(&mut self, modes: &str) {
+        self.see("$");
+        self.type_line(&format!("clear; printf '{modes}'; echo rea''dy; stty raw -echo; cat -v"));
+        self.see("ready");
+        std::thread::sleep(Duration::from_millis(100));
+        self.steps(2);
+    }
+}
+
+#[test]
+fn odd_escape_sequences_do_not_stop_the_terminal() {
+    let mut u = start(json!({}));
+    u.see("$");
+    u.type_line(r"printf '\033]7\007\033]9;9\007\033]9\007\033]133\007\033]777\007'; echo al$((1+1))ive");
+    u.see("al2ive");
+}
+
+#[test]
+fn color_queries_see_colors_that_programs_set() {
+    let mut u = start(json!({}));
+    u.see("$");
+    u.type_line(r"clear; stty raw -echo; printf '\033]11;#123456\007\033]11;?\007\033]4;1;#abcdef\007\033]4;1;?\007'; cat -v");
+    u.see("rgb:1212/3434/5656");
+    u.see("rgb:abab/cdcd/efef");
+}
+
+#[test]
+fn programs_hear_about_focus() {
+    let mut u = start(json!({}));
+    u.show_input(r"\033[?1004h");
+    u.run("newTab", json!({}));
+    u.run("switchToTab", json!({ "index": 0 }));
+    u.see("^[[O^[[I");
+    u.press("alt+shift+plus");
+    u.until("the split to take focus", |a| a.tab().unwrap().panes.values().any(|p| p.session.text().contains("^[[O^[[I^[[O")));
+}
+
+#[test]
+fn menus_open_in_focus_mode() {
+    let mut u = start(json!({}));
+    u.see("$");
+    u.run("toggleFocusMode", json!({}));
+    u.press("ctrl+shift+space");
+    assert!(u.h.query_by_label_contains("Cat").is_some());
+    u.egui_key(egui::Key::Escape);
+    u.run("openTabRenamer", json!({}));
+    u.egui_text("named");
+    u.egui_key(egui::Key::Enter);
+    assert_eq!(u.app().tabs[0].title(), "named");
+    u.type_line("echo al$((1+1))ive");
+    u.see("al2ive");
+}
+
+#[test]
+fn a_tab_that_closes_while_being_renamed_lets_go_of_the_keyboard() {
+    let mut u = start(json!({}));
+    u.see("$");
+    u.run("newTab", json!({ "commandline": "sleep 0.5" }));
+    u.run("openTabRenamer", json!({}));
+    u.until("the tab to close", |a| a.tabs.len() == 1);
+    u.steps(3);
+    u.press("a");
+    u.see("$ a");
+}
+
+#[test]
+fn closing_a_tab_returns_to_the_last_used_one() {
+    let mut u = start(json!({ "tabSwitcherMode": "mru" }));
+    u.run("newTab", json!({}));
+    u.run("newTab", json!({}));
+    let first = u.app().tabs[0].id;
+    u.run("switchToTab", json!({ "index": 0 }));
+    u.run("switchToTab", json!({ "index": 2 }));
+    u.run("closeTab", json!({}));
+    let at = u.app().active;
+    assert_eq!(u.app().tabs[at].id, first);
+}
+
+#[test]
+fn enter_on_cancel_cancels() {
+    let mut u = start(json!({ "defaultProfile": "{2}" }));
+    let ctx = u.h.ctx.clone();
+    crate::clip::set(&ctx, "one1\ntwo2".into(), None);
+    u.press("ctrl+shift+v");
+    u.h.get_by_label("Cancel").focus();
+    u.steps(2);
+    u.egui_key(egui::Key::Enter);
+    u.type_line("after");
+    u.see("after\nafter");
+    assert!(!u.text().contains("one1"), "{}", u.text());
+}
+
+#[test]
+fn carriage_returns_count_as_lines_when_pasting() {
+    let mut u = start(json!({ "defaultProfile": "{2}" }));
+    let ctx = u.h.ctx.clone();
+    crate::clip::set(&ctx, "one1\rtwo2".into(), None);
+    u.press("ctrl+shift+v");
+    assert!(u.h.query_by_label("Paste anyway").is_some());
+}
+
+#[test]
+fn holding_ctrl_to_copy_keeps_the_selection() {
+    use winit::keyboard::KeyCode;
+    let mut u = start(json!({}));
+    u.show_input(r"\033[>31u");
+    u.run("selectAll", json!({}));
+    u.key(Key::Named(NamedKey::Control), KeyCode::ControlLeft, "c", true);
+    assert!(u.app().pane().unwrap().has_selection());
+}
+
+#[test]
+fn programs_do_not_see_the_end_of_a_shortcut() {
+    use winit::keyboard::KeyCode;
+    let mut u = start(json!({}));
+    u.show_input(r"\033[>3u");
+    u.key(Key::Character("A".into()), KeyCode::KeyA, "cs", true);
+    u.key(Key::Character("A".into()), KeyCode::KeyA, "cs", false);
+    u.key(Key::Character("x".into()), KeyCode::KeyX, "c", true);
+    u.key(Key::Character("x".into()), KeyCode::KeyX, "c", false);
+    u.see("[120;5:3u");
+    assert!(!u.text().contains("[97;"), "{}", u.text());
+}
+
+#[test]
+fn a_reported_button_is_always_released() {
+    use egui::PointerButton::{Primary, Secondary};
+    let mut u = start(json!({}));
+    u.show_input(r"\033[?1000h\033[?1006h");
+    let at = u.app().pane().unwrap().rect.center();
+    u.button(at, Primary, true, Modifiers::NONE);
+    u.button(at, Primary, false, Modifiers::SHIFT);
+    u.until("the release", |a| {
+        a.pane().unwrap().session.text().contains("[<4;") || a.pane().unwrap().session.text().matches("[<0;").count() == 2
+    });
+    // And one that was kept from the program stays that way
+    let before = u.text().matches("[<").count();
+    u.button(at, Secondary, true, Modifiers::SHIFT);
+    u.button(at, Secondary, false, Modifiers::NONE);
+    std::thread::sleep(Duration::from_millis(100));
+    u.steps(2);
+    assert_eq!(u.text().matches("[<").count(), before, "{}", u.text());
+}
+
+#[test]
+fn only_vertical_scrolling_zooms() {
+    let mut u = start(json!({}));
+    u.see("$");
+    let at = u.app().pane().unwrap().rect.center();
+    u.h.event(egui::Event::PointerMoved(at));
+    let mut wheel = |x: f32, y: f32, n: usize| {
+        for _ in 0..n {
+            u.h.event_modifiers(
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(x, y),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Modifiers::CTRL,
+                },
+                Modifiers::CTRL,
+            );
+            u.steps(1);
+        }
+        u.app().pane().unwrap().zoom
+    };
+    assert_eq!(wheel(10.0, 0.0, 3), 1.0);
+    // A small movement on a touchpad arrives in many pieces
+    let z = wheel(0.0, 2.0, 45);
+    assert!(z > 1.0 && z < 1.5, "{z}");
+}
+
+#[test]
+fn clearing_history_drops_a_selection_in_it() {
+    let mut u = start(json!({}));
+    u.see("$");
+    u.type_line("seq 1 100; echo do''ne");
+    u.see("done");
+    u.run("selectAll", json!({}));
+    u.run("clearBuffer", json!({ "clear": "scrollback" }));
+    assert!(!u.app().pane().unwrap().has_selection());
+}
+
+#[test]
+fn a_shortcut_is_only_recorded_in_the_settings_tab() {
+    let mut u = start(json!({}));
+    u.see("$");
+    u.press("ctrl+,");
+    u.click("Actions");
+    u.h.get_all_by_label("+").next().unwrap().click();
+    u.steps(3);
+    u.run("switchToTab", json!({ "index": 0 }));
+    u.press("a");
+    u.see("$ a");
+}
+
+#[test]
+fn looking_at_settings_does_not_change_them() {
+    let mut u = start(json!({ "initialCols": 5000, "profiles": { "defaults": { "font": { "size": 4.5 }, "historySize": 5000000 } } }));
+    u.press("ctrl+,");
+    u.click("Defaults");
+    u.click("Advanced");
+    u.h.get_all_by_label("Appearance").last().unwrap().click();
+    u.steps(4);
+    assert!(!u.app().settings_ui.dirty(), "{}", u.app().settings_ui.draft);
+}
+
+#[test]
+fn a_mistake_in_settings_keeps_the_last_working_ones() {
+    let mut u = start(json!({ "copyOnSelect": true }));
+    let ctx = u.h.ctx.clone();
+    let path = u.app().settings.path.clone();
+    u.app().take_settings(&ctx, Settings::from_text(path.clone(), "{ \"copyOnSelect\": tr".into()));
+    u.steps(3);
+    assert!(u.app().settings.globals.copy_on_select);
+    assert!(u.h.query_by_label_contains("last working settings").is_some());
+    u.egui_key(egui::Key::Enter);
+    u.app().take_settings(&ctx, Settings::from_text(path, "{}".into()));
+    assert!(!u.app().settings.globals.copy_on_select);
+}
+
+#[test]
+fn half_a_wide_character_does_not_crash() {
+    let mut u = start(json!({ "defaultProfile": "{2}" }));
+    // Delete one column of the emoji that the cursor is on
+    u.app().pane().unwrap().session.print("\x1b[H🦀\x1b[H\x1b[P");
+    u.steps(2);
+}
+
+#[test]
+fn scrolling_below_a_header_keeps_the_view_in_history() {
+    let mut u = start(json!({ "defaultProfile": "{2}" }));
+    let s = &u.app().pane().unwrap().session;
+    s.print(&"line\r\n".repeat(60));
+    s.term.lock().scroll_display(alacritty_terminal::grid::Scroll::Top);
+    s.print("\x1b[5;10r\x1b[3S");
+    u.steps(2);
+}
+
+#[test]
+#[ignore = "takes as long as FUZZ_SECS says"]
+fn random_input_never_panics() {
+    let secs: u64 = std::env::var("FUZZ_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(20);
+    let mut seed: u64 = std::env::var("FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    println!("FUZZ_SEED={seed}");
+    let mut rnd = move |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((seed >> 33) % n as u64) as usize
+    };
+    const BITS: &[&str] = &[
+        "hello world ",
+        "\r\n",
+        "\n",
+        "\t",
+        "\u{8}",
+        "日本語",
+        "🦀",
+        "e\u{301}",
+        "https://a.b/c?d=(e) ",
+        "┌─╖█▒",
+        "\x1b[2J",
+        "\x1b[3J",
+        "\x1b[H",
+        "\x1b[?1049h",
+        "\x1b[?1049l",
+        "\x1bc",
+        "\x1b[5;10r",
+        "\x1b[r",
+        "\x1b[99;99H",
+        "\x1b[7m",
+        "\x1b[4:3;58:5:9m",
+        "\x1b[m",
+        "\x1b[9A",
+        "\x1b[20L",
+        "\x1b[20M",
+        "\x1b[9P",
+        "\x1b[9@",
+        "\x1b[9X",
+        "\x1b[?6h",
+        "\x1b[?7l",
+        "\x1b[?7h",
+        "\x1b[?2026h",
+        "\x1b[?2026l",
+        "\x1b]133;A\x07",
+        "\x1b]133;B\x07",
+        "\x1b]133;C\x07",
+        "\x1b]133;D;1\x07",
+        "\x1b]7;file://h/%zz%\x07",
+        "\x1b]9;4;3;200\x07",
+        "\x1b]9;4\x07",
+        "\x1b]9;9;\x07",
+        "\x1b]8;;http://x\x07",
+        "\x1b]8;;\x07",
+        "\x1b]4;1;?\x07",
+        "\x1b]11;#fff\x07",
+        "\x1b]2;title\n\x07",
+        "\x1b]52;c;aGk=\x07",
+        "\x1bP",
+        "\x1b\\",
+        "\x1b",
+        "\x1b]",
+        "\x07",
+        "\x1b(0",
+        "\x1b(B",
+        "\x1b[?1003h",
+        "\x1b[?1006h",
+        "\x1b[>31u",
+        "\x1b[<u",
+        "\x1b[?1004h",
+        "\x1bM",
+        "\x1b[3S",
+        "\x1b[3T",
+        "\x1b[4h",
+        "\x1b[4l",
+        "\x1b[8m",
+        "\x1b[1000b",
+        "\x1b[6 q",
+        "\x1b[14t",
+    ];
+    const ACTIONS: &[(&str, &str)] = &[
+        ("splitPane", "{}"),
+        ("closePane", "{}"),
+        ("selectAll", "{}"),
+        ("markMode", "{}"),
+        ("copy", "{}"),
+        ("find", "{}"),
+        ("findMatch", "{}"),
+        ("findMatch", r#"{"direction":"prev"}"#),
+        ("clearBuffer", "{}"),
+        ("clearBuffer", r#"{"clear":"screen"}"#),
+        ("scrollUp", "{}"),
+        ("scrollToTop", "{}"),
+        ("scrollToBottom", "{}"),
+        ("scrollToMark", "{}"),
+        ("selectCommand", "{}"),
+        ("selectOutput", "{}"),
+        ("addMark", "{}"),
+        ("clearAllMarks", "{}"),
+        ("adjustFontSize", r#"{"delta":3}"#),
+        ("adjustFontSize", r#"{"delta":-3}"#),
+        ("togglePaneZoom", "{}"),
+        ("toggleSplitOrientation", "{}"),
+        ("movePane", r#"{"index":4294967295}"#),
+        ("movePane", r#"{"index":0}"#),
+        ("nextTab", "{}"),
+        ("moveTab", r#"{"direction":"forward"}"#),
+        ("swapPane", r#"{"direction":"left"}"#),
+        ("restoreLastClosed", "{}"),
+        ("toggleBlockSelection", "{}"),
+        ("switchSelectionEndpoint", "{}"),
+        ("resizePane", r#"{"direction":"left"}"#),
+        ("toggleFocusMode", "{}"),
+        ("openSettings", "{}"),
+        ("closeTab", "{}"),
+        ("toggleBroadcastInput", "{}"),
+    ];
+    let mut u = start(
+        json!({ "defaultProfile": "{2}", "copyFormatting": "html", "profiles": { "defaults": { "historySize": 60, "showMarksOnScrollbar": true } } }),
+    );
+    let ctx = u.h.ctx.clone();
+    let t = Instant::now();
+    let mut last = String::new();
+    while t.elapsed() < Duration::from_secs(secs) {
+        if u.app().tabs.is_empty() {
+            u.run("newTab", json!({}));
+        }
+        while u.app().tabs.len() > 4 || u.panes() > 5 {
+            u.run("closeTab", json!({}));
+        }
+        let bad = |u: &mut Ui| {
+            u.app().tabs.iter().flat_map(|t| t.panes.values()).any(|p| {
+                use alacritty_terminal::grid::Dimensions;
+                let t = p.session.term.lock();
+                t.grid().display_offset() > t.history_size()
+            })
+        };
+        let step = rnd(20);
+        match step {
+            0..=9 => {
+                let s: String = (0..rnd(60)).map(|_| BITS[rnd(BITS.len())]).collect();
+                last = format!("{s:?}");
+                if let Some(p) = u.app().pane() {
+                    // Half goes the long way: to a program that sends it back
+                    if s.len() % 2 == 0 {
+                        p.session.write(s);
+                        continue;
+                    }
+                    p.session.print(&s);
+                }
+            }
+            10..=12 => {
+                let (n, a) = ACTIONS[rnd(ACTIONS.len())];
+                last = format!("{n} {a}");
+                u.run(n, serde_json::from_str(a).unwrap());
+            }
+            13 => {
+                u.h.set_size(vec2(60.0 + rnd(1200) as f32, 50.0 + rnd(700) as f32));
+            }
+            14..=15 => {
+                let m = Modifiers { shift: rnd(3) == 0, alt: rnd(3) == 0, ctrl: false, ..Default::default() };
+                let b = [egui::PointerButton::Primary, egui::PointerButton::Middle][rnd(2)];
+                let at = egui::pos2(rnd(1000) as f32, rnd(600) as f32);
+                u.button(at, b, rnd(2) == 0, m);
+            }
+            16 => {
+                let k = [
+                    "left",
+                    "right",
+                    "up",
+                    "down",
+                    "home",
+                    "ctrl+left",
+                    "ctrl+right",
+                    "shift+down",
+                    "shift+right",
+                    "pgup",
+                    "escape",
+                    "a",
+                    "ctrl+home",
+                ][rnd(13)];
+                u.press(k);
+            }
+            17 => {
+                let layout = u.app().layout();
+                let text = u.app().text_saver()();
+                let bytes = postcard::to_stdvec(&text).unwrap();
+                u.app().tabs.clear();
+                u.app().restore_layout(&ctx, &layout, postcard::from_bytes(&bytes).unwrap());
+            }
+            18 => {
+                let i = u.app().active;
+                if let Ok(p) = u.app().detach_tab(&ctx, i) {
+                    u.app().adopt(&ctx, p, None);
+                }
+            }
+            _ => {
+                let delta = vec2(0.0, rnd(9) as f32 - 4.0);
+                let source = egui::MouseWheelSource::Unknown;
+                u.h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta,
+                    phase: egui::TouchPhase::Move,
+                    source,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+        }
+        assert!(!bad(&mut u), "scrolled past the history by {step}: {last}");
+        u.steps(1);
+        assert!(!bad(&mut u), "scrolled past the history after drawing {step}: {last}");
+    }
+}

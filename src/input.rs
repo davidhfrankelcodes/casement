@@ -110,6 +110,20 @@ impl<A: winit::application::ApplicationHandler<eframe::UserEvent>> winit::applic
 }
 
 impl KeyEv {
+    pub fn is_modifier(&self) -> bool {
+        use NamedKey::*;
+        matches!(self.key, Key::Named(Shift | Control | Alt | Super | AltGraph | CapsLock | NumLock | ScrollLock))
+    }
+
+    /// The letter a US keyboard has here, when this layout has one from another alphabet.
+    fn latin(&self) -> Option<char> {
+        let Key::Character(c) = &self.base else { return None };
+        if c.is_ascii() || !c.chars().all(char::is_alphabetic) {
+            return None;
+        }
+        format!("{:?}", self.code?).strip_prefix("Key")?.to_lowercase().chars().next()
+    }
+
     /// Names this key could have in a binding: by layout first, then by US position for digits and symbols.
     pub fn names(&self) -> Vec<String> {
         let mut out = vec![];
@@ -150,6 +164,7 @@ impl KeyEv {
                 _ => {}
             }
         }
+        add(self.latin().map_or(String::new(), String::from));
         if let Some(c) = self.code {
             let s = format!("{c:?}");
             if let Some(d) = s.strip_prefix("Digit") {
@@ -292,7 +307,7 @@ pub fn encode(k: &KeyEv, mode: TermMode) -> Option<Vec<u8>> {
             Key::Character(c) => c.chars().next().and_then(control_byte),
             _ => None,
         };
-        if let Some(b) = from(&k.key).or_else(|| from(&k.base)) {
+        if let Some(b) = from(&k.key).or_else(|| from(&k.base)).or_else(|| k.latin().and_then(control_byte)) {
             return alt(&[b]);
         }
     }
@@ -421,8 +436,13 @@ fn encode_kitty(k: &KeyEv, mode: TermMode) -> Option<Option<Vec<u8>>> {
     let base: char = base.to_lowercase().next()?;
     let shifted = shown.chars().next()?;
     let mut code = (base as u32).to_string();
-    if mode.contains(TermMode::REPORT_ALTERNATE_KEYS) && k.mods.shift && shifted != base {
-        code += &format!(":{}", shifted as u32);
+    if mode.contains(TermMode::REPORT_ALTERNATE_KEYS) {
+        if k.mods.shift && shifted != base {
+            code += &format!(":{}", shifted as u32);
+        }
+        if let Some(l) = k.latin() {
+            code += &format!("{}:{}", if code.contains(':') { "" } else { ":" }, l as u32);
+        }
     }
     let text = (all && mode.contains(TermMode::REPORT_ASSOCIATED_TEXT) && k.pressed && !k.mods.ctrl && !k.mods.alt)
         .then(|| shown.chars().map(|c| (c as u32).to_string()).collect::<Vec<_>>().join(":"));
@@ -492,6 +512,22 @@ mod tests {
         assert_eq!(enc(&up, d | TermMode::REPORT_EVENT_TYPES), "\x1b[97;5:3u");
         let all = d | TermMode::REPORT_ALL_KEYS_AS_ESC | TermMode::REPORT_ASSOCIATED_TEXT;
         assert_eq!(enc(&ch("a", ""), all), "\x1b[97;;97u");
+    }
+
+    #[test]
+    fn shortcuts_work_in_other_alphabets() {
+        // Ctrl+C on a Russian layout
+        let mut k = ch("с", "c");
+        k.code = Some(KeyCode::KeyC);
+        assert_eq!(enc(&k, TermMode::NONE), "\x03");
+        assert_eq!(enc(&k, TermMode::DISAMBIGUATE_ESC_CODES), "\x1b[1089;5u");
+        assert_eq!(enc(&k, TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALTERNATE_KEYS), "\x1b[1089::99;5u");
+        assert!(k.names().contains(&"c".to_string()));
+        // Dvorak's letters are where it says they are
+        let mut k = ch("j", "c");
+        k.code = Some(KeyCode::KeyC);
+        assert_eq!(enc(&k, TermMode::NONE), "\x0a");
+        assert_eq!(k.names(), ["j"]);
     }
 
     #[test]

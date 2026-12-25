@@ -337,6 +337,8 @@ pub struct Settings {
     pub schemes: Vec<Scheme>,
     pub actions: ActionMap,
     pub warnings: Vec<String>,
+    /// settings.json is unreadable, so none of this is what the user asked for.
+    pub broken: bool,
 }
 
 pub fn parse_jsonc(text: &str) -> Result<Value, String> {
@@ -532,6 +534,7 @@ impl Settings {
             Err(e) => {
                 let mut s = Self::from_text(path.clone(), String::new());
                 s.warnings.push(format!("Could not read {}: {e}", path.display()));
+                s.broken = true;
                 return s;
             }
         };
@@ -565,10 +568,14 @@ impl Settings {
 
     pub fn from_text(path: PathBuf, text: String) -> Self {
         let mut warnings = vec![];
+        let mut broken = true;
         let user = match parse_jsonc(&text) {
-            Ok(v) if v.is_object() => v,
+            Ok(v) if v.is_object() => {
+                broken = false;
+                v
+            }
             Ok(_) => {
-                warnings.push("settings.json must contain a JSON object. Using the defaults.".into());
+                warnings.push("settings.json must contain a JSON object, so the defaults are in use".into());
                 json!({})
             }
             Err(e) => {
@@ -578,6 +585,7 @@ impl Settings {
         };
         let mut s = Self::resolve(path, user, warnings);
         s.text = text;
+        s.broken = broken;
         s
     }
 
@@ -663,7 +671,7 @@ impl Settings {
             warnings.push("\"defaultProfile\" doesn't match any profile, so the first one is used".into());
         }
         let actions = actions::build(&defaults, &user, &profiles, &schemes, &mut warnings);
-        Settings { path, text: String::new(), user, defaults, globals, profiles, schemes, actions, warnings }
+        Settings { path, text: String::new(), user, defaults, globals, profiles, schemes, actions, warnings, broken: false }
     }
 
     pub fn default_profile(&self) -> &Profile {

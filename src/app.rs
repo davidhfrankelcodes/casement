@@ -20,11 +20,11 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Key as EKey, Pos2, Rect, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, NamedKey};
 
 pub const TAB_BAR: f32 = 40.0;
 const ACCENT: Color32 = Color32::from_rgb(0x4C, 0xA0, 0xE0);
@@ -98,6 +98,9 @@ struct LastSave {
     closed: bool,
 }
 
+/// How long settings.json has to stay the same before it is read again.
+const SETTLE: Duration = Duration::from_millis(120);
+
 /// How long to wait for the window under the pointer to speak up.
 const CLAIM_TIME: Duration = Duration::from_millis(400);
 
@@ -138,6 +141,9 @@ pub struct App {
     toast: Option<(String, Instant)>,
     pub settings_ui: SettingsUi,
     settings_changed: Arc<AtomicBool>,
+    changed_at: Option<Instant>,
+    /// Keys that a program has seen go down, and should see come up.
+    down: HashSet<KeyCode>,
     focus_mode: bool,
     on_top: bool,
     style_key: String,
@@ -169,8 +175,7 @@ fn watch(changed: Arc<AtomicBool>, ctx: egui::Context) -> Option<notify::Recomme
     let mut w = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
         if e.is_ok_and(|e| !e.kind.is_access() && e.paths.iter().any(|p| p.file_name().is_some_and(|f| f == "settings.json"))) {
             changed.store(true, Relaxed);
-            // Editors may write in steps, so give them a moment
-            ctx.request_repaint_after(Duration::from_millis(120));
+            ctx.request_repaint();
         }
     })
     .ok()?;
@@ -224,6 +229,8 @@ impl App {
             toast: None,
             settings_ui: SettingsUi::default(),
             settings_changed,
+            changed_at: None,
+            down: HashSet::new(),
             focus_mode: focus_mode || matches!(mode, LaunchMode::Focus | LaunchMode::MaximizedFocus),
             on_top: settings.globals.always_on_top,
             style_key: String::new(),
@@ -676,7 +683,7 @@ impl App {
 
     /// What was saved before this was turned off shouldn't linger.
     fn forget_unwanted(&self) {
-        if !cfg!(test) {
+        if !cfg!(test) && !self.settings.broken {
             state::forget(self.settings.globals.first_window_preference == FirstWindow::DefaultProfile, !self.keeps_text());
         }
     }
@@ -742,6 +749,7 @@ impl App {
         if i >= self.tabs.len() {
             return;
         }
+        let was_active = i == self.active;
         let t = self.tabs.remove(i);
         if t.root.is_some() {
             self.remember_closed(Self::describe_tab(&t));
@@ -750,7 +758,7 @@ impl App {
             self.active = self.active.saturating_sub(1);
         }
         if self.settings.globals.tab_switcher_mode == TabSwitcher::Mru
-            && i == self.active
+            && was_active
             && let Some(m) = (0..self.tabs.len()).max_by_key(|j| self.tabs[*j].used)
         {
             self.active = m;
@@ -807,7 +815,8 @@ impl App {
         let Some(p) = self.pane() else { return };
         let bracketed = p.bracketed();
         let g = &self.settings.globals;
-        let multi = text.trim_end().contains('\n');
+        let sent = if g.trim_paste { text.trim_end() } else { &text };
+        let multi = sent.contains(['\n', '\r']);
         let warn_multi = match &g.multi_line_paste_warning {
             Value::Bool(b) => *b && !bracketed,
             Value::String(s) if s == "always" => true,
@@ -918,6 +927,7 @@ impl App {
             "moveTab" if a.str("window").is_some_and(|w| !w.is_empty()) => self.move_tab_to(ctx, a.str("window").unwrap()),
             "moveTab" => {
                 let to = match a.str("direction") {
+                    _ if n == 0 => return false,
                     Some("forward") => (self.active + 1).min(n - 1),
                     Some("backward") => self.active.saturating_sub(1),
                     _ => return false,
@@ -1293,7 +1303,17 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(m.x, m.y / 2.0)));
         }
         if self.settings_changed.swap(false, Relaxed) {
-            self.reload(ctx);
+            self.changed_at = Some(Instant::now());
+        }
+        if let Some(t) = self.changed_at {
+            // Editors may write in steps, so give them a moment
+            let left = SETTLE.saturating_sub(t.elapsed());
+            if left.is_zero() {
+                self.changed_at = None;
+                self.take_settings(ctx, Settings::load());
+            } else {
+                ctx.request_repaint_after(left);
+            }
         }
         let inbox = self.server.as_ref().map_or(vec![], |s| std::mem::take(&mut *s.inbox.lock().unwrap()));
         for m in inbox {
@@ -1363,9 +1383,14 @@ impl App {
         self.save_layout(ctx, false, false);
     }
 
-    pub fn reload(&mut self, ctx: &egui::Context) {
-        let new = Settings::load();
-        if new.text == self.settings.text {
+    /// Use settings that were read again, unless they are the same or make no sense.
+    pub fn take_settings(&mut self, ctx: &egui::Context, new: Settings) {
+        if new.text == self.settings.text && !new.broken {
+            return;
+        }
+        if new.broken && !self.settings.broken {
+            let say = |w: &String| w.replace("the defaults are in use", "your last working settings stay in use");
+            self.dialog = Some(Dialog::Warnings(new.warnings.iter().map(say).collect()));
             return;
         }
         self.apply_settings(ctx, new);
@@ -1394,8 +1419,17 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
+        if self.tab().is_none_or(|t| t.root.is_some()) {
+            self.settings_ui.stop_recording();
+        }
         for k in self.bridge.take() {
-            if k.pressed && self.settings_ui.capture_key(&k) {
+            if !k.pressed {
+                if k.code.map_or(!k.shared, |c| self.down.remove(&c)) {
+                    self.each_target(|p| p.key(&k));
+                }
+                continue;
+            }
+            if self.settings_ui.capture_key(&k) {
                 continue;
             }
             // Keys egui also saw only trigger shortcuts, and never ones a text field needs
@@ -1406,26 +1440,27 @@ impl App {
                         && ["a", "c", "v", "x", "z", "left", "right", "home", "end", "backspace", "insert"]
                             .iter()
                             .any(|n| k.names().iter().any(|m| m == n)));
-                if !k.pressed || self.dialog.is_some() || (editing && text_key) {
+                if self.dialog.is_some() || (editing && text_key) {
                     continue;
                 }
                 self.shortcut(ctx, &k);
                 continue;
             }
-            if k.pressed && self.shortcut(ctx, &k) {
+            if self.shortcut(ctx, &k) {
                 continue;
             }
             let s = &self.settings;
             let Some(t) = self.tabs.get_mut(self.active) else { continue };
             if let Some(p) = t.panes.get_mut(&t.focus).filter(|p| p.session.exited) {
-                if k.pressed && k.key == Key::Named(NamedKey::Enter) {
+                if k.key == Key::Named(NamedKey::Enter) {
                     p.restart(s, ctx);
-                } else if k.pressed && k.mods.ctrl && k.names().iter().any(|n| n == "d") {
+                } else if k.mods.ctrl && k.names().iter().any(|n| n == "d") {
                     let (i, id) = (self.active, t.focus);
                     self.close_pane(i, id);
                 }
                 continue;
             }
+            self.down.extend(k.code);
             self.each_target(|p| p.key(&k));
         }
         // Text committed by an input method
@@ -1486,8 +1521,15 @@ impl App {
         self.engine.begin_frame(&ctx);
 
         let full = ui.max_rect();
-        let bar = !self.focus_mode
-            && (self.settings.globals.always_show_tabs || self.settings.globals.show_tabs_in_titlebar || self.tabs.len() > 1);
+        // A tab that is gone can't be edited, and would hold on to the keyboard
+        let gone = |id: u64| !self.tabs.iter().any(|t| t.id == id);
+        self.rename.take_if(|r| gone(r.0));
+        self.color_picker.take_if(|t| gone(*t));
+        // These are part of the tab bar, so it has to be there
+        let needed = self.rename.is_some() || self.color_picker.is_some() || self.menu_open;
+        let bar = needed
+            || !self.focus_mode
+                && (self.settings.globals.always_show_tabs || self.settings.globals.show_tabs_in_titlebar || self.tabs.len() > 1);
         let mut area = full;
         if bar {
             let r = Rect::from_min_size(full.min, vec2(full.width(), TAB_BAR));
@@ -1496,6 +1538,13 @@ impl App {
         }
         self.area = area;
         self.content(ui, area, focused, dark);
+        let active = self.active;
+        for (i, t) in self.tabs.iter_mut().enumerate() {
+            t.bell &= i != active;
+            for p in t.panes.values_mut() {
+                p.set_focus(focused && i == active && p.id == t.focus);
+            }
+        }
         self.title(&ctx);
 
         let frame = if focused { &theme.frame } else { &theme.unfocused_frame };
@@ -2113,7 +2162,7 @@ impl App {
                         ui.add(egui::Label::new(egui::RichText::new(shown).monospace()).wrap());
                     });
                     let (y, n) = buttons(ui, "Paste anyway", "Cancel");
-                    if y || enter {
+                    if y || (enter && !n) {
                         let t = std::mem::take(text);
                         self.paste_now(&t);
                         keep = false;
@@ -2128,7 +2177,7 @@ impl App {
                         ui.label(format!("Still running: {}", running.join(", ")));
                     }
                     let (y, n) = buttons(ui, "Close all", "Cancel");
-                    if y || enter {
+                    if y || (enter && !n) {
                         self.quitting = true;
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                         keep = false;
@@ -2152,7 +2201,7 @@ impl App {
                         e.request_focus();
                     }
                     let (y, n) = buttons(ui, "Rename", "Cancel");
-                    if y || enter {
+                    if y || (enter && !n) {
                         let n = std::mem::take(name);
                         self.rename_window(n);
                         keep = false;
@@ -2171,7 +2220,7 @@ impl App {
                         ui.colored_label(Color32::from_rgb(0xE0, 0x80, 0x30), "That file exists and will be replaced.");
                     }
                     let (y, n) = buttons(ui, if exists { "Replace" } else { "Save" }, "Cancel");
-                    if y || (enter && !exists) {
+                    if y || (enter && !exists && !n) {
                         let a = Action::new("exportBuffer", json!({ "path": path }));
                         self.pending.push(a);
                         ctx.request_repaint();

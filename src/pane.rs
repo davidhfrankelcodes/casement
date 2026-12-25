@@ -58,9 +58,14 @@ pub struct Pane {
     clicks: (u8, Instant, Point),
     selecting: bool,
     dragging_bar: Option<f32>,
-    held: Option<PointerButton>,
+    /// The button that is down, and whether the program was told.
+    held: Option<(PointerButton, bool)>,
     last_cell: Point,
     wheel: f32,
+    /// Wheel movement with ctrl held, in notches.
+    notches: f32,
+    /// Whether the program was last told that it has focus.
+    has_focus: bool,
     link: Option<(Point, Point, String)>,
     marks: (u64, Instant, Vec<Mark>),
     look: Option<Look>,
@@ -151,6 +156,8 @@ impl Pane {
             held: None,
             last_cell: Point::default(),
             wheel: 0.0,
+            notches: 0.0,
+            has_focus: false,
             link: None,
             marks: (0, now, vec![]),
             look: None,
@@ -314,6 +321,8 @@ impl Pane {
             _ => return false,
         }
         p.line = p.line.clamp(t.topmost_line(), t.bottommost_line());
+        // The pane may have become narrower
+        p.column = p.column.min(last);
         drop(t);
         m.head = p;
         if !k.mods.shift {
@@ -339,19 +348,34 @@ impl Pane {
         self.session.write(bytes);
     }
 
+    /// Tell the program when it gains or loses focus, if it wants to know.
+    pub fn set_focus(&mut self, on: bool) {
+        if on != self.has_focus {
+            self.has_focus = on;
+            if self.session.term.lock().mode().contains(TermMode::FOCUS_IN_OUT) {
+                self.session.write(if on { "\x1b[I" } else { "\x1b[O" });
+            }
+        }
+    }
+
     pub fn key(&mut self, k: &KeyEv) {
         if self.mark.is_some() && k.pressed && self.mark_key(k) {
             return;
         }
         let mode = scroll_mode(&self.session.term.lock());
         let Some(bytes) = input::encode(k, mode) else { return };
-        if k.pressed {
-            if self.has_selection() {
-                self.clear_selection();
+        // These say nothing by themselves, and ctrl may be on its way to copying the selection
+        if !k.pressed || k.is_modifier() {
+            if !self.read_only {
+                self.session.write(bytes);
             }
-            if k.key == Key::Named(NamedKey::Enter) && self.profile.auto_mark_prompts {
-                self.session.auto_mark();
-            }
+            return;
+        }
+        if self.has_selection() {
+            self.clear_selection();
+        }
+        if k.key == Key::Named(NamedKey::Enter) && self.profile.auto_mark_prompts {
+            self.session.auto_mark();
         }
         self.send(bytes);
     }
@@ -378,6 +402,7 @@ impl Pane {
     }
 
     pub fn clear(&mut self, what: &str) {
+        self.clear_selection();
         if what != "screen" {
             self.session.term.lock().grid_mut().clear_history();
         }
@@ -565,8 +590,8 @@ impl Pane {
         // Cursor blink restarts on typing, so it's always visible while you type
         let (blinks, history, offset, selection) = {
             let t = self.session.term.lock();
-            let c = t.renderable_content();
-            (t.cursor_style().blinking, t.history_size(), t.grid().display_offset(), c.selection)
+            let selection = t.selection.as_ref().and_then(|s| s.to_range(&t));
+            (t.cursor_style().blinking, t.history_size(), t.grid().display_offset(), selection)
         };
         let phase = self.typed.elapsed().as_millis() % 1060;
         let animate = blinks && env.focused && !env.settings.globals.disable_animations;
@@ -667,7 +692,7 @@ impl Pane {
                         open_url(url);
                         continue;
                     }
-                    self.held = Some(button);
+                    self.held = Some((button, reporting));
                     if reporting {
                         self.report(mode, button_code(button), p, modifiers, true);
                         continue;
@@ -686,8 +711,8 @@ impl Pane {
                         _ => {}
                     }
                 }
-                Event::PointerButton { pos, button, pressed: false, modifiers } if self.held == Some(button) => {
-                    self.held = None;
+                Event::PointerButton { pos, button, pressed: false, modifiers } if self.held.is_some_and(|h| h.0 == button) => {
+                    let told = self.held.take().is_some_and(|h| h.1);
                     let p = self.cell_at(pos, origin, cell).0;
                     if self.selecting {
                         self.selecting = false;
@@ -699,7 +724,7 @@ impl Pane {
                         } else {
                             self.clear_selection();
                         }
-                    } else if mode.intersects(TermMode::MOUSE_MODE) && button != PointerButton::Primary || reporting {
+                    } else if told && mode.intersects(TermMode::MOUSE_MODE) {
                         self.report(mode, button_code(button), p, modifiers, false);
                     }
                 }
@@ -711,10 +736,10 @@ impl Pane {
                             sel.update(p, side);
                         }
                     } else if reporting && p != self.last_cell {
-                        let drag = self.held.filter(|_| mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION));
-                        if let Some(b) = drag {
+                        let drag = self.held.filter(|h| h.1 && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION));
+                        if let Some((b, _)) = drag {
                             self.report(mode, button_code(b) + 32, p, mods, true);
-                        } else if hovered && mode.contains(TermMode::MOUSE_MOTION) {
+                        } else if self.held.is_none() && hovered && mode.contains(TermMode::MOUSE_MOTION) {
                             self.report(mode, 35, p, mods, true);
                         }
                     }
@@ -727,11 +752,18 @@ impl Pane {
                         egui::MouseWheelUnit::Page => delta.y * self.session.size.rows as f32,
                     };
                     if modifiers.ctrl && !reporting {
+                        // Touchpads send many small movements where a wheel sends one notch
+                        self.notches += lines / 3.0;
+                        let n = self.notches.trunc();
+                        self.notches -= n;
+                        if n == 0.0 {
+                            continue;
+                        }
                         if modifiers.shift && s.globals.scroll_to_change_opacity {
-                            let o = self.opacity() * 100.0 + lines.signum() * 5.0;
+                            let o = self.opacity() * 100.0 + n * 5.0;
                             self.opacity = Some(o.clamp(0.0, 100.0));
                         } else if s.globals.scroll_to_zoom {
-                            out.push(PaneEvent::Zoom(lines.signum()));
+                            out.push(PaneEvent::Zoom(n));
                         }
                         continue;
                     }
@@ -813,6 +845,9 @@ impl Pane {
     }
 
     fn report(&mut self, mode: TermMode, code: u8, p: Point, m: Modifiers, pressed: bool) {
+        if self.read_only {
+            return;
+        }
         let code = code + 4 * m.shift as u8 + 8 * m.alt as u8 + 16 * m.ctrl as u8;
         let line = p.line.0 + self.session.term.lock().grid().display_offset() as i32;
         let (c, l) = (p.column.0 + 1, line.max(0) as usize + 1);
@@ -1040,6 +1075,10 @@ fn load_image(ctx: &egui::Context, path: &str, cache: &mut HashMap<String, Optio
 /// The link under a cell: an OSC 8 hyperlink, or something that looks like a URL.
 pub fn find_link(t: &Term, p: Point, detect: bool) -> Option<(Point, Point, String)> {
     let grid = t.grid();
+    if p.line < t.topmost_line() {
+        // History was cleared since the pointer's position was looked up
+        return None;
+    }
     if let Some(h) = grid[p].hyperlink().filter(|h| !is_mark_uri(h.uri())) {
         let same = |q: Point| grid[q].hyperlink().is_some_and(|o| o == h);
         let (mut a, mut b) = (p, p);
