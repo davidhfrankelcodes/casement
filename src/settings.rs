@@ -736,14 +736,14 @@ pub fn arr<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> + use
 }
 
 fn remember_generated(generated: &[Value]) {
-    let mut st = crate::state::load();
-    for g in generated {
-        let id = g["guid"].as_str().unwrap().to_string();
-        if !st.generated_profiles.contains(&id) {
-            st.generated_profiles.push(id);
+    crate::state::update(|st| {
+        for g in generated {
+            let id = g["guid"].as_str().unwrap().to_string();
+            if !st.generated_profiles.contains(&id) {
+                st.generated_profiles.push(id);
+            }
         }
-    }
-    crate::state::store(&st);
+    });
 }
 
 /// Replace via rename, following symlinks so dotfile setups keep working.

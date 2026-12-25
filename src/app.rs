@@ -5,7 +5,7 @@ use crate::input::{Bridge, KeyEv};
 use crate::ipc;
 use crate::palette::Palette;
 use crate::pane::{Pane, PaneEvent, ViewEnv, open_url};
-use crate::session::{GridSize, TermEvent};
+use crate::session::{GridSize, Saved, TermEvent};
 use crate::settings::{
     self, CloseButton, CloseOnExit, Color, FirstWindow, LaunchMode, Profile, Settings, TabPosition, TabSwitcher, TabWidth, Theme,
     WindowButtons, profile_for_args,
@@ -64,7 +64,39 @@ struct Drag {
     at: Pos2,
 }
 
-type Live = std::vec::IntoIter<(crate::pane::State, Option<crate::session::Fds>)>;
+/// How a pane that is being reopened gets its contents.
+enum Start {
+    Moved(Box<crate::pane::State>, Option<crate::session::Fds>),
+    Saved(Saved),
+}
+type Starts = std::vec::IntoIter<Start>;
+
+/// What a new window starts out with.
+pub enum Origin {
+    Nothing,
+    /// A tab from another window.
+    Tab(Package),
+    /// A window from last time, by the id it was saved under.
+    Window(String),
+}
+
+/// Tells a window started to restore another one which that is.
+pub const RESTORE_ENV: &str = "CASEMENT_RESTORE";
+
+/// How often to check for a changed layout, and to save text that has changed.
+const SAVE_LAYOUT: Duration = Duration::from_secs(10);
+const SAVE_TEXT: Duration = Duration::from_secs(60);
+
+/// What was last saved.
+struct LastSave {
+    checked: Instant,
+    layout: String,
+    text_at: Instant,
+    /// The state of each pane's output at the time.
+    output: Vec<u64>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    closed: bool,
+}
 
 /// How long to wait for the window under the pointer to speak up.
 const CLAIM_TIME: Duration = Duration::from_millis(400);
@@ -115,7 +147,9 @@ pub struct App {
     /// A quake window that has yet to be sized to its screen (Hyprland does this itself).
     unsized_quake: bool,
     tiling: bool,
-    saved: (Instant, String),
+    /// Identifies this window among the saved ones.
+    window_id: String,
+    saved: LastSave,
     area: Rect,
     pending: Vec<Action>,
     recent: Vec<String>,
@@ -158,7 +192,7 @@ impl App {
         server: Option<ipc::Server>,
         startup: Vec<Action>,
         focus_mode: bool,
-        adopted: Option<Package>,
+        origin: Origin,
     ) -> Self {
         *bridge.ctx.lock().unwrap() = Some(ctx.clone());
         let engine = Engine::new();
@@ -198,7 +232,15 @@ impl App {
             was_focused: true,
             unsized_quake: !quake::on_hyprland(),
             tiling: is_tiling(),
-            saved: (Instant::now(), String::new()),
+            saved: LastSave {
+                checked: Instant::now(),
+                layout: String::new(),
+                text_at: Instant::now(),
+                output: vec![],
+                thread: None,
+                closed: false,
+            },
+            window_id: state::new_id(),
             area: Rect::from_min_size(Pos2::ZERO, vec2(960.0, 600.0)),
             pending: vec![],
             recent: st.recent_commands,
@@ -206,9 +248,21 @@ impl App {
             settings,
         };
         app.show_warnings();
-        if let Some(p) = adopted {
-            app.adopt(ctx, p, None);
-            return app;
+        match origin {
+            Origin::Nothing => {}
+            Origin::Tab(p) => {
+                app.adopt(ctx, p, None);
+                return app;
+            }
+            Origin::Window(id) => {
+                if let Some(w) = state::window(&id) {
+                    app.restore_window(ctx, w);
+                }
+                if app.tabs.is_empty() {
+                    app.run(ctx, &Action::simple("newTab"));
+                }
+                return app;
+            }
         }
         let startup = if startup.is_empty() && !app.settings.globals.startup_actions.trim().is_empty() {
             cli::parse_line(&app.settings.globals.startup_actions.clone()).unwrap_or_else(|e| {
@@ -218,13 +272,20 @@ impl App {
         } else {
             startup
         };
-        let layout = st.layout.filter(|_| !app.is_quake() && app.settings.globals.first_window_preference != FirstWindow::DefaultProfile);
-        let alone = cfg!(test) || ipc::windows().iter().filter(|w| !w.is_quake()).count() <= 1;
-        if startup.is_empty()
-            && alone
-            && let Some(l) = layout
+        app.forget_unwanted();
+        if !cfg!(test)
+            && startup.is_empty()
+            && !app.is_quake()
+            && app.settings.globals.first_window_preference != FirstWindow::DefaultProfile
+            && ipc::windows().iter().filter(|w| !w.is_quake()).count() <= 1
         {
-            app.restore_layout(ctx, &l);
+            let mut windows = state::reopen().into_iter();
+            if let Some(w) = windows.next() {
+                app.restore_window(ctx, w);
+            }
+            for w in windows {
+                app.start_window(&[(RESTORE_ENV, w.id)]);
+            }
         }
         for a in startup {
             app.run(ctx, &a);
@@ -264,7 +325,7 @@ impl App {
 
     // ---- Tabs and panes ----
 
-    fn spawn_pane(&mut self, ctx: &egui::Context, profile: Profile, cwd: Option<&str>) -> Pane {
+    fn spawn_pane(&mut self, ctx: &egui::Context, profile: Profile, cwd: Option<&str>, saved: Option<Saved>) -> Pane {
         let id = self.id();
         // The first frame corrects this, but starting close avoids a visible reflow
         let face = self.engine.face(&profile.font, 1.0, ctx.pixels_per_point());
@@ -275,7 +336,7 @@ impl App {
             cols: ((self.area.width() - l - r) * ppp / m.w).max(2.0) as usize,
             rows: ((self.area.height() - t - b) * ppp / m.h).max(1.0) as usize,
         };
-        Pane::new(id, profile, &self.settings, size, cwd, ctx)
+        Pane::new(id, profile, &self.settings, size, cwd, saved, ctx)
     }
 
     fn insert_tab(&mut self, root: Option<Node>, panes: BTreeMap<PaneId, Pane>, background: bool) -> usize {
@@ -311,7 +372,7 @@ impl App {
 
     fn new_tab(&mut self, ctx: &egui::Context, a: &Action) {
         let p = profile_for_args(&self.settings, a, None);
-        let pane = self.spawn_pane(ctx, p, None);
+        let pane = self.spawn_pane(ctx, p, None, None);
         let id = pane.id;
         self.insert_tab(Some(Node::Leaf(id)), [(id, pane)].into(), a.bool("background") == Some(true));
     }
@@ -350,7 +411,7 @@ impl App {
         };
         let p = profile_for_args(&self.settings, a, duplicate.then_some(&current));
         let cwd = cwd.filter(|_| duplicate && !a.args.contains_key("startingDirectory"));
-        let new = self.spawn_pane(ctx, p, cwd.as_deref());
+        let new = self.spawn_pane(ctx, p, cwd.as_deref(), None);
         let id = new.id;
         let size = a.f64("size").unwrap_or(0.5) as f32;
         let tab = self.tab().unwrap();
@@ -387,16 +448,17 @@ impl App {
         }
     }
 
-    fn build_node(&mut self, ctx: &egui::Context, v: &Value, panes: &mut BTreeMap<PaneId, Pane>, live: &mut Live) -> Node {
+    fn build_node(&mut self, ctx: &egui::Context, v: &Value, panes: &mut BTreeMap<PaneId, Pane>, starts: &mut Starts) -> Node {
         if let (Some(a), Some(b)) = (v.get("a"), v.get("b")) {
             let ratio = v["ratio"].as_f64().unwrap_or(0.5).clamp(0.05, 0.95) as f32;
-            let (a, b) = (self.build_node(ctx, a, panes, live), self.build_node(ctx, b, panes, live));
+            let (a, b) = (self.build_node(ctx, a, panes, starts), self.build_node(ctx, b, panes, starts));
             return Node::Split { vertical: v["vertical"].as_bool().unwrap_or(true), ratio, a: a.into(), b: b.into() };
         }
         let p = profile_for_args(&self.settings, &Action::new("newTab", v.clone()), None);
-        let pane = match live.next() {
-            Some((state, fds)) => Pane::attach(self.id(), p, &self.settings, state, fds, ctx),
-            None => self.spawn_pane(ctx, p, None),
+        let pane = match starts.next() {
+            Some(Start::Moved(state, fds)) => Pane::attach(self.id(), p, &self.settings, *state, fds, ctx),
+            Some(Start::Saved(s)) => self.spawn_pane(ctx, p, None, Some(s)),
+            None => self.spawn_pane(ctx, p, None, None),
         };
         let id = pane.id;
         panes.insert(id, pane);
@@ -407,13 +469,13 @@ impl App {
         if v["settings"] == true {
             return self.open_settings();
         }
-        self.open_tab(ctx, v, vec![].into_iter());
+        self.open_tab(ctx, v, &mut vec![].into_iter());
     }
 
-    /// Open a tab from its description, using panes from `live` before starting new ones.
-    fn open_tab(&mut self, ctx: &egui::Context, v: &Value, mut live: Live) -> usize {
+    /// Open a tab from its description, taking what its panes contain from `starts`.
+    fn open_tab(&mut self, ctx: &egui::Context, v: &Value, starts: &mut Starts) -> usize {
         let mut panes = BTreeMap::new();
-        let root = self.build_node(ctx, &v["panes"], &mut panes, &mut live);
+        let root = self.build_node(ctx, &v["panes"], &mut panes, starts);
         let i = self.insert_tab(Some(root), panes, false);
         self.tabs[i].title = v["title"].as_str().map(String::from);
         self.tabs[i].color = v["color"].as_str().and_then(Color::parse);
@@ -459,7 +521,8 @@ impl App {
     /// Open a tab that came from another window.
     pub fn adopt(&mut self, ctx: &egui::Context, p: Package, at: Option<usize>) {
         let v: Value = serde_json::from_str(&p.tab).unwrap_or_default();
-        let i = self.open_tab(ctx, &v, p.panes.into_iter());
+        let starts: Vec<_> = p.panes.into_iter().map(|(s, f)| Start::Moved(s.into(), f)).collect();
+        let i = self.open_tab(ctx, &v, &mut starts.into_iter());
         let mut tab = self.tabs.remove(i);
         let leaves = tab.root.as_ref().map_or(vec![], Node::leaves);
         if let Some(id) = v["focus"].as_u64().and_then(|f| leaves.get(f as usize)) {
@@ -580,33 +643,99 @@ impl App {
         }
     }
 
-    fn layout(&self) -> Value {
+    pub fn layout(&self) -> Value {
         json!({ "active": self.active, "tabs": self.tabs.iter().map(Self::describe_tab).collect::<Vec<_>>() })
     }
 
-    fn restore_layout(&mut self, ctx: &egui::Context, v: &Value) {
+    /// Every pane, in the order `layout` has them.
+    fn panes_in_order(&self) -> impl Iterator<Item = &Pane> {
+        self.tabs.iter().flat_map(|t| t.root.iter().flat_map(Node::leaves).map(|id| &t.panes[&id]))
+    }
+
+    /// Copies the text of every pane when called, which may be on another thread.
+    pub fn text_saver(&self) -> impl FnOnce() -> Vec<Saved> + Send + 'static {
+        let savers: Vec<_> = self.panes_in_order().map(|p| p.session.saver()).collect();
+        move || savers.into_iter().map(|s| s()).collect()
+    }
+
+    pub fn restore_layout(&mut self, ctx: &egui::Context, v: &Value, text: Vec<Saved>) {
+        let mut starts = text.into_iter().map(Start::Saved).collect::<Vec<_>>().into_iter();
         for t in v["tabs"].as_array().into_iter().flatten() {
-            self.open_described(ctx, t);
+            if t["settings"] == true {
+                self.open_settings();
+            } else {
+                self.open_tab(ctx, t, &mut starts);
+            }
         }
         self.switch_to(v["active"].as_u64().unwrap_or(0) as usize);
     }
 
-    fn save_layout(&mut self, force: bool) {
+    fn keeps_text(&self) -> bool {
+        self.settings.globals.first_window_preference == FirstWindow::PersistedContent
+    }
+
+    /// What was saved before this was turned off shouldn't linger.
+    fn forget_unwanted(&self) {
+        if !cfg!(test) {
+            state::forget(self.settings.globals.first_window_preference == FirstWindow::DefaultProfile, !self.keeps_text());
+        }
+    }
+
+    /// Carry on as a window from last time.
+    fn restore_window(&mut self, ctx: &egui::Context, w: state::Window) {
+        let text = if self.keeps_text() { state::load_text(&w) } else { vec![] };
+        self.restore_layout(ctx, &w.layout, text);
+        if !w.name.is_empty() && self.server.as_ref().is_some_and(|s| s.name.is_empty()) {
+            self.rename_window(w.name);
+        }
+        self.window_id = w.id;
+    }
+
+    /// `force` saves right away, and `closing` says that the window is going away.
+    fn save_layout(&mut self, ctx: &egui::Context, force: bool, closing: bool) {
         if cfg!(test)
+            || self.saved.closed
             || self.is_quake()
             || self.settings.globals.first_window_preference == FirstWindow::DefaultProfile
-            || (!force && self.saved.0.elapsed() < Duration::from_secs(10))
         {
             return;
         }
-        let l = self.layout();
-        let text = l.to_string();
-        if text != self.saved.1 {
-            let mut st = state::load();
-            st.layout = Some(l);
-            state::store(&st);
+        let keep = self.keeps_text();
+        let output: Vec<u64> =
+            if keep { self.panes_in_order().map(|p| p.session.shared.generation.load(Relaxed)).collect() } else { vec![] };
+        let new_text = output != self.saved.output;
+        if !force {
+            let wait = SAVE_LAYOUT.saturating_sub(self.saved.checked.elapsed());
+            let wait_text = SAVE_TEXT.saturating_sub(self.saved.text_at.elapsed());
+            if new_text {
+                // There may be nothing to draw by then
+                ctx.request_repaint_after(wait.max(wait_text));
+            }
+            if !wait.is_zero() || self.saved.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+                return;
+            }
         }
-        self.saved = (Instant::now(), text);
+        self.saved.checked = Instant::now();
+        let layout = self.layout();
+        let as_text = layout.to_string();
+        if !closing && as_text == self.saved.layout && !(new_text && (force || self.saved.text_at.elapsed() >= SAVE_TEXT)) {
+            return;
+        }
+        // An older save mustn't finish after this one
+        if let Some(t) = self.saved.thread.take() {
+            let _ = t.join();
+        }
+        let text = keep.then(|| self.text_saver());
+        let name = self.server.as_ref().map_or(String::new(), |s| s.name.clone());
+        let w = state::Window::new(self.window_id.clone(), name, layout);
+        self.saved.closed = closing;
+        let save = move || state::save_window(w, text.map(|t| t()), closing);
+        if force {
+            save();
+        } else {
+            self.saved.thread = Some(std::thread::spawn(save));
+        }
+        (self.saved.layout, self.saved.output, self.saved.text_at) = (as_text, output, Instant::now());
     }
 
     pub fn close_tab(&mut self, i: usize) {
@@ -1083,18 +1212,18 @@ impl App {
     }
 
     fn new_window(&mut self, actions: Option<Value>) {
+        match actions {
+            Some(a) => self.start_window(&[("CASEMENT_STARTUP", a.to_string())]),
+            None => self.start_window(&[]),
+        }
+    }
+
+    fn start_window(&mut self, env: &[(&str, String)]) {
         if cfg!(test) {
             return;
         }
-        let r = std::env::current_exe().and_then(|exe| {
-            let mut c = std::process::Command::new(exe);
-            c.args(["-w", "new"]);
-            if let Some(a) = actions {
-                c.env("CASEMENT_STARTUP", a.to_string());
-            }
-            c.spawn()
-        });
-        match r {
+        let start = |exe| std::process::Command::new(exe).args(["-w", "new"]).envs(env.iter().map(|(k, v)| (k, v))).spawn();
+        match std::env::current_exe().and_then(start) {
             Ok(mut child) => {
                 std::thread::spawn(move || child.wait());
             }
@@ -1231,7 +1360,7 @@ impl App {
             self.quitting = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
-        self.save_layout(false);
+        self.save_layout(ctx, false, false);
     }
 
     pub fn reload(&mut self, ctx: &egui::Context) {
@@ -1245,6 +1374,7 @@ impl App {
 
     pub fn apply_settings(&mut self, ctx: &egui::Context, new: Settings) {
         self.settings = new;
+        self.forget_unwanted();
         self.images.clear();
         self.on_top = self.settings.globals.always_on_top;
         self.apply_level(ctx);
@@ -1341,11 +1471,13 @@ impl App {
             }
         }
         if ctx.input(|i| i.viewport().close_requested()) {
-            if !self.quitting && self.settings.globals.confirm_close_all_tabs && self.tabs.iter().filter(|t| t.root.is_some()).count() > 1 {
+            let many = self.tabs.iter().filter(|t| t.root.is_some()).count() > 1;
+            let ask = !self.quitting && self.settings.globals.confirm_close_all_tabs && many;
+            // Even when asking first: at logout there may be no time for an answer
+            self.save_layout(&ctx, true, !ask);
+            if ask {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.dialog = Some(Dialog::CloseWindow);
-            } else {
-                self.save_layout(true);
             }
         }
         let dark = self.dark(&ctx);
@@ -1942,9 +2074,7 @@ impl App {
                     self.recent.insert(0, c.id.clone());
                     self.recent.truncate(5);
                     if !cfg!(test) {
-                        let mut st = state::load();
-                        st.recent_commands = self.recent.clone();
-                        state::store(&st);
+                        state::update(|st| st.recent_commands = self.recent.clone());
                     }
                 }
                 self.run_command(ctx, &c);

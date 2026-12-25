@@ -90,11 +90,12 @@ struct Screen {
 }
 
 impl Screen {
-    fn take(t: &Term) -> Self {
+    fn take(t: &Term, max_history: usize) -> Self {
         let g = t.grid();
+        let history = t.history_size().min(max_history);
         let blank = Cell::default();
         let mut lines = vec![];
-        for l in t.topmost_line().0..=t.bottommost_line().0 {
+        for l in -(history as i32)..=t.bottommost_line().0 {
             let row = &g[Line(l)];
             let end = (0..t.columns()).rev().find(|c| row[Column(*c)] != blank).map_or(0, |c| c + 1);
             let mut runs: Vec<Run> = vec![];
@@ -110,7 +111,7 @@ impl Screen {
             lines.push(runs);
         }
         let kitty = KITTY.iter().enumerate().filter(|(_, m)| t.mode().contains(**m)).map(|(i, _)| 1 << i).sum();
-        Screen { history: t.history_size(), lines, pen: Pen::take(&g.cursor), saved: Pen::take(&g.saved_cursor), kitty }
+        Screen { history, lines, pen: Pen::take(&g.cursor), saved: Pen::take(&g.saved_cursor), kitty }
     }
 
     fn restore(&self, t: &mut Term) {
@@ -133,9 +134,6 @@ impl Screen {
         }
         t.grid_mut().cursor = self.pen.cursor();
         t.grid_mut().saved_cursor = self.saved.cursor();
-        if self.kitty != 0 {
-            feed(t, &format!("\x1b[>{}u", self.kitty));
-        }
     }
 }
 
@@ -150,6 +148,46 @@ pub struct Snapshot {
     cursor: Option<(u8, bool)>,
 }
 
+/// What was printed in a terminal, to be shown again above a new program.
+#[derive(Serialize, Deserialize)]
+pub struct Text {
+    pub cols: usize,
+    pub rows: usize,
+    screen: Screen,
+}
+
+impl Text {
+    /// Unlike taking a `Snapshot`, this leaves the terminal as it was.
+    pub fn take(t: &mut Term, max_history: usize) -> Self {
+        let screen = if t.mode().contains(TermMode::ALT_SCREEN) {
+            // Only the screen in front can be read, and swapping wipes the alternate one
+            let (front, selection) = (t.grid().clone(), t.selection.take());
+            t.swap_alt();
+            let s = Screen::take(t, max_history);
+            t.swap_alt();
+            *t.grid_mut() = front;
+            t.selection = selection;
+            s
+        } else {
+            Screen::take(t, max_history)
+        };
+        Text { cols: t.columns(), rows: t.screen_lines(), screen }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.screen.lines.iter().all(Vec::is_empty)
+    }
+
+    /// Fill in a new terminal of the same size, leaving the cursor on the last line in use.
+    pub fn restore(&self, t: &mut Term) {
+        self.screen.restore(t);
+        let used = self.screen.lines.iter().rposition(|l| !l.is_empty()).map_or(0, |i| i as i32 - self.screen.history as i32);
+        let line = used.max(self.screen.pen.line).clamp(0, t.bottommost_line().0);
+        t.grid_mut().cursor = Cursor { point: Point::new(Line(line), Column(0)), ..Default::default() };
+        t.grid_mut().saved_cursor = Default::default();
+    }
+}
+
 fn feed(t: &mut Term, s: &str) {
     Processor::<StdSyncHandler>::new().advance(t, s.as_bytes());
 }
@@ -162,19 +200,31 @@ impl Snapshot {
         let cursor = SHAPES.iter().position(|s| *s == style.shape).map(|i| (i as u8, style.blinking));
         let colors = (0..COUNT).filter_map(|i| t.colors()[i].map(|c| (i as u16, [c.r, c.g, c.b]))).collect();
         let alternate = mode.contains(TermMode::ALT_SCREEN).then(|| {
-            let s = Screen::take(t);
+            let s = Screen::take(t, usize::MAX);
             t.swap_alt();
             s
         });
-        Snapshot { cols: t.columns(), rows: t.screen_lines(), primary: Screen::take(t), alternate, mode: mode.bits(), colors, cursor }
+        Snapshot {
+            cols: t.columns(),
+            rows: t.screen_lines(),
+            primary: Screen::take(t, usize::MAX),
+            alternate,
+            mode: mode.bits(),
+            colors,
+            cursor,
+        }
     }
 
     /// Fill in a new terminal of the same size.
     pub fn restore(&self, t: &mut Term) {
-        self.primary.restore(t);
-        if let Some(a) = &self.alternate {
-            t.swap_alt();
-            a.restore(t);
+        for s in [Some(&self.primary), self.alternate.as_ref()].into_iter().flatten() {
+            if !std::ptr::eq(s, &self.primary) {
+                t.swap_alt();
+            }
+            s.restore(t);
+            if s.kitty != 0 {
+                feed(t, &format!("\x1b[>{}u", s.kitty));
+            }
         }
         let mode = TermMode::from_bits_truncate(self.mode);
         let on = |m| if mode.contains(m) { 'h' } else { 'l' };

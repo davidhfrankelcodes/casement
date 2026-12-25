@@ -2,7 +2,7 @@
 
 use crate::cli::split_words;
 use crate::settings::{Profile, expand};
-use crate::snapshot::Snapshot;
+use crate::snapshot::{Snapshot, Text};
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
@@ -95,6 +95,17 @@ pub struct State {
     unread: Vec<u8>,
 }
 
+/// What a pane showed, kept for the next time Casement starts.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Saved {
+    text: Text,
+    mark_id: u32,
+    exits: Vec<(u32, Outcome)>,
+}
+
+/// Lines of history that are kept, whatever `historySize` allows.
+const SAVED_HISTORY: usize = 10_000;
+
 /// The descriptors that go with a `State` whose program is still running.
 pub struct Fds {
     pub pty: OwnedFd,
@@ -163,6 +174,16 @@ pub struct Session {
     reader: Option<(OwnedFd, JoinHandle<Vec<u8>>)>,
 }
 
+fn local_time() -> String {
+    let mut b = [0u8; 32];
+    let n = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&libc::time(std::ptr::null_mut()), &mut tm);
+        libc::strftime(b.as_mut_ptr().cast(), b.len(), c"%Y-%m-%d %H:%M".as_ptr(), &tm)
+    };
+    String::from_utf8_lossy(&b[..n]).into()
+}
+
 fn term_config(p: &Profile, word_delimiters: &str) -> Config {
     Config {
         scrolling_history: if p.history_size < 0 { 1_000_000 } else { (p.history_size as usize).min(1_000_000) },
@@ -209,8 +230,26 @@ impl Session {
         )
     }
 
-    pub fn spawn(p: &Profile, word_delimiters: &str, size: GridSize, cell: (u16, u16), cwd: Option<&str>, ctx: &egui::Context) -> Self {
-        let (mut s, rx) = Self::blank(p, word_delimiters, size, cell, ctx);
+    /// Start the profile's program, below the text in `saved` if there is any.
+    pub fn spawn(
+        p: &Profile,
+        word_delimiters: &str,
+        size: GridSize,
+        cell: (u16, u16),
+        cwd: Option<&str>,
+        saved: Option<Saved>,
+        ctx: &egui::Context,
+    ) -> Self {
+        let saved = saved.filter(|s| !s.text.is_empty() && s.text.cols > 1 && s.text.rows > 0);
+        let start = saved.as_ref().map_or(size, |s| GridSize { cols: s.text.cols, rows: s.text.rows });
+        let (mut s, rx) = Self::blank(p, word_delimiters, start, cell, ctx);
+        if let Some(v) = saved {
+            v.text.restore(&mut s.term.lock());
+            s.shared.mark_id.store(v.mark_id, Relaxed);
+            s.shared.exits.lock().unwrap().extend(v.exits);
+            s.resize(size, cell);
+            s.print(&format!("\r\n\x1b[2m[Restored {}]\x1b[m\r\n", local_time()));
+        }
         let win = *s.shared.size.lock().unwrap();
 
         let line = p.commandline.clone().unwrap_or_else(|| std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()));
@@ -307,6 +346,16 @@ impl Session {
         self.pty = Some(pty);
         self.reader = Some((stop.into(), thread));
         Ok(drained)
+    }
+
+    /// Copies the text when called, which may be on another thread.
+    pub fn saver(&self) -> impl FnOnce() -> Saved + Send + 'static {
+        let (term, shared) = (self.term.clone(), self.shared.clone());
+        move || Saved {
+            text: Text::take(&mut term.lock(), SAVED_HISTORY),
+            mark_id: shared.mark_id.load(Relaxed),
+            exits: shared.exits.lock().unwrap().iter().map(|(k, v)| (*k, *v)).collect(),
+        }
     }
 
     /// Let go of the program without disturbing it, so another window can take over.
@@ -862,7 +911,7 @@ pub mod tests {
     fn run(cmd: &str) -> Session {
         let text = serde_json::json!({ "profiles": { "list": [ { "name": "t", "commandline": cmd } ] } }).to_string();
         let s = Settings::from_text("/x".into(), text);
-        Session::spawn(&s.profiles[0], " ", GridSize { cols: 40, rows: 10 }, (8, 16), Some("/"), &egui::Context::default())
+        Session::spawn(&s.profiles[0], " ", GridSize { cols: 40, rows: 10 }, (8, 16), Some("/"), None, &egui::Context::default())
     }
     fn wait_exit(s: &Session) -> Result<i32, i32> {
         let t = Instant::now();
@@ -1007,6 +1056,96 @@ pub mod tests {
         assert_eq!(m.iter().map(|m| m.outcome).collect::<Vec<_>>(), [Outcome::Failed, Outcome::Unknown]);
         assert_eq!(*t.mode() & TermMode::KITTY_KEYBOARD_PROTOCOL, TermMode::NONE);
         assert!(t.grid().cursor.template.flags.contains(alacritty_terminal::term::cell::Flags::BOLD));
+    }
+
+    /// Save, close, and start `cmd` below what was saved.
+    fn reopened(s: Session, cmd: &str, size: GridSize) -> Session {
+        let bytes = postcard::to_stdvec(&s.saver()()).unwrap();
+        drop(s);
+        let text = serde_json::json!({ "profiles": { "list": [ { "name": "t", "commandline": cmd } ] } }).to_string();
+        let p = Settings::from_text("/x".into(), text).profiles[0].clone();
+        Session::spawn(&p, " ", size, (8, 16), Some("/"), Some(postcard::from_bytes(&bytes).unwrap()), &egui::Context::default())
+    }
+
+    #[test]
+    fn text_comes_back_above_a_new_program() {
+        let long = "x".repeat(60);
+        let s = run(&format!(r#"sh -c 'seq 1 50; echo {long}; printf "\033]133;A\007\033[31;1;4mred\033[?25l\033[?2004h"; read x'"#));
+        see(&s, "red");
+        // Wider and taller, so that the wrapped line joins up again
+        let s = reopened(s, "sh -c 'echo fresh; read x'", GridSize { cols: 80, rows: 20 });
+        see(&s, "fresh");
+        let text = s.text();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines[..50].join(" "), (1..=50).map(|i| i.to_string()).collect::<Vec<_>>().join(" "));
+        assert_eq!(lines[50..52], [long.as_str(), "red"]);
+        assert!(lines[52].starts_with("[Restored 20") && lines[53..] == ["fresh"], "{text}");
+        {
+            let t = s.term.lock();
+            assert_eq!(s.marks(&t).len(), 1);
+            // Nothing carries over to the new program
+            assert!(t.mode().contains(TermMode::SHOW_CURSOR) && !t.mode().contains(TermMode::BRACKETED_PASTE));
+            let above: Line = t.grid().cursor.point.line - 1;
+            assert!(t.grid()[above][Column(0)].flags.is_empty());
+        }
+        // New marks mustn't be taken for old ones
+        s.mark_here();
+        assert_eq!(s.marks(&s.term.lock()).len(), 2);
+        // And again, narrower
+        let s = reopened(s, "echo third", GridSize { cols: 30, rows: 5 });
+        see(&s, "third");
+        assert_eq!(s.text().matches("[Restored").count(), 2);
+        assert!(s.text().starts_with("1\n2\n"));
+        // Nothing was printed, so nothing is announced
+        let s = reopened(run("sleep 5"), "echo hi", GridSize { cols: 30, rows: 5 });
+        see(&s, "hi");
+        assert_eq!(s.text(), "hi\n");
+    }
+
+    #[test]
+    fn saving_does_not_disturb_a_full_screen_program() {
+        let s = run(
+            r#"sh -c 'seq 1 30; echo shell; printf "\033[?1049h\033[2J\033[3;5Hfull\033[?1h\033[?1002h\033[>5u\033[31m\033[?25l"; read x; printf "more"; read x; printf "\033[?1049l"; read x'"#,
+        );
+        see(&s, "full");
+        std::thread::sleep(Duration::from_millis(50));
+        s.term.lock().selection = Some(alacritty_terminal::selection::Selection::new(
+            alacritty_terminal::selection::SelectionType::Lines,
+            Point::new(Line(2), Column(4)),
+            alacritty_terminal::index::Side::Left,
+        ));
+        let look = |s: &Session| {
+            let t = s.term.lock();
+            let cells: Vec<_> = t.grid().iter_from(Point::new(Line(-1), t.last_column())).map(|c| c.cell.clone()).collect();
+            (*t.mode(), t.grid().cursor.point, t.grid().cursor.template.clone(), cells, t.selection_to_string())
+        };
+        let before = look(&s);
+        let saved = s.saver()();
+        assert!(before == look(&s) && before.4.is_some());
+        s.write("\n");
+        see(&s, "more");
+        s.write("\n");
+        see(&s, "shell");
+        assert!(s.text().starts_with("1\n2\n") && !s.text().contains("full"));
+        // What gets saved is the shell's screen
+        let p = Settings::from_text("/x".into(), "{}".into()).profiles[0].clone();
+        let (b, _) = Session::blank(&p, " ", s.size, (8, 16), &egui::Context::default());
+        saved.text.restore(&mut b.term.lock());
+        assert!(b.text().ends_with("30\nshell\n") && b.text().starts_with("1\n2\n"), "{}", b.text());
+    }
+
+    /// Files written by one version are read by the next. If this fails, raise `state::FORMAT`.
+    #[test]
+    fn saved_text_keeps_its_format() {
+        let p = Settings::from_text("/x".into(), "{}".into()).profiles[0].clone();
+        let (s, _) = Session::blank(&p, " ", GridSize { cols: 8, rows: 2 }, (8, 16), &egui::Context::default());
+        s.print("a\x1b[1;31mb\x1b[48;2;1;2;3mc\x1b[m\r\n\x1b]8;id=i;x:y\x07l\x1b]8;;\x07\u{e9}\u{301}");
+        s.shared.exits.lock().unwrap().insert(3, Outcome::Failed);
+        let hex: String = postcard::to_stdvec(&s.saver()()).unwrap().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "08020002030120001000110000016101200001001102000162012000010101020302000163020120001000110001000001016903783a79016c01200010001100010102cc81000002c3a90202012000100011000000000000000000012000100011000000000000000000010302"
+        );
     }
 
     #[test]

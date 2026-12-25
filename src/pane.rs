@@ -2,7 +2,7 @@
 
 use crate::clip;
 use crate::input::{self, KeyEv};
-use crate::session::{self, Fds, GridSize, Mark, Outcome, Session, Term, TermEvent, is_mark_uri};
+use crate::session::{self, Fds, GridSize, Mark, Outcome, Saved, Session, Term, TermEvent, is_mark_uri};
 use crate::settings::{Profile, ScrollbarState, Settings, Stretch, expand};
 use crate::text::{Draw, Engine, Look};
 use crate::tree::PaneId;
@@ -94,8 +94,16 @@ pub fn scroll_mode(t: &Term) -> TermMode {
 }
 
 impl Pane {
-    pub fn new(id: PaneId, profile: Profile, s: &Settings, size: GridSize, cwd: Option<&str>, ctx: &egui::Context) -> Self {
-        let session = Session::spawn(&profile, &s.globals.word_delimiters, size, (8, 16), cwd, ctx);
+    pub fn new(
+        id: PaneId,
+        profile: Profile,
+        s: &Settings,
+        size: GridSize,
+        cwd: Option<&str>,
+        saved: Option<Saved>,
+        ctx: &egui::Context,
+    ) -> Self {
+        let session = Session::spawn(&profile, &s.globals.word_delimiters, size, (8, 16), cwd, saved, ctx);
         Self::with_session(id, profile, session)
     }
 
@@ -156,7 +164,7 @@ impl Pane {
 
     pub fn restart(&mut self, s: &Settings, ctx: &egui::Context) {
         let cwd = self.session.cwd();
-        self.session = Session::spawn(&self.profile, &s.globals.word_delimiters, self.session.size, (8, 16), cwd.as_deref(), ctx);
+        self.session = Session::spawn(&self.profile, &s.globals.word_delimiters, self.session.size, (8, 16), cwd.as_deref(), None, ctx);
         self.look = None;
         self.app_title = None;
     }

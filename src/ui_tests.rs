@@ -2,7 +2,7 @@
 //! Set CASEMENT_SHOTS to a directory to save what each test ends up looking like.
 
 use crate::actions::{Action, Chord};
-use crate::app::App;
+use crate::app::{App, Origin};
 use crate::input::{Bridge, KeyEv};
 use crate::settings::Settings;
 use eframe::egui::{self, Modifiers, Vec2, vec2};
@@ -35,8 +35,9 @@ fn start_with(extra: Value, size: Vec2) -> Ui {
     let h = Harness::builder().with_size(size).with_pixels_per_point(1.5).allow_missing_glyphs().wgpu().build_ui_state(
         move |ui, app: &mut Option<App>| {
             let ctx = ui.ctx().clone();
-            let app =
-                app.get_or_insert_with(|| App::new(&ctx, settings.take().unwrap(), Arc::new(Bridge::default()), None, vec![], false, None));
+            let app = app.get_or_insert_with(|| {
+                App::new(&ctx, settings.take().unwrap(), Arc::new(Bridge::default()), None, vec![], false, Origin::Nothing)
+            });
             app.tick(&ctx);
             app.ui(ui);
         },
@@ -476,4 +477,48 @@ fn a_refused_tab_can_be_taken_back() {
     u.steps(2);
     u.type_line("echo ba''ck");
     u.see("back");
+}
+
+#[test]
+fn a_window_comes_back_with_its_text() {
+    let mut u = start(json!({}));
+    u.see("$");
+    u.type_line("echo le$((1+1))ft");
+    u.see("le2ft");
+    let run = |u: &mut Ui, name: &str, args: Value| {
+        let ctx = u.h.ctx.clone();
+        u.app().run(&ctx, &Action::new(name, args));
+        u.steps(3);
+    };
+    run(&mut u, "splitPane", json!({ "split": "right", "profile": "Shell" }));
+    u.see("$");
+    u.type_line("echo ri$((1+1))ght");
+    u.see("ri2ght");
+    u.app().open_settings();
+    run(&mut u, "newTab", json!({ "profile": "Shell" }));
+    u.see("$");
+    u.type_line("echo se$((1+1))cond");
+    u.see("se2cond");
+
+    let (layout, text) = (u.app().layout(), u.app().text_saver()());
+    let mut u = start(json!({}));
+    u.app().tabs.clear();
+    let ctx = u.h.ctx.clone();
+    u.app().restore_layout(&ctx, &layout, text);
+    u.steps(3);
+    assert_eq!((u.app().tabs.len(), u.app().active), (3, 2));
+    for (tab, want) in [(2, vec!["se2cond"]), (0, vec!["le2ft", "ri2ght"])] {
+        u.app().switch_to(tab);
+        u.steps(3);
+        let t = &u.app().tabs[tab];
+        let texts: Vec<_> = t.root.as_ref().unwrap().leaves().iter().map(|i| t.panes[i].session.text()).collect();
+        assert_eq!(texts.len(), want.len());
+        for (t, w) in texts.iter().zip(want) {
+            assert!(t.contains(w) && t.contains("[Restored "), "{w}: {t}");
+        }
+    }
+    // The new shell works
+    u.type_line("echo al$((1+1))ive");
+    u.see("al2ive");
+    u.shot("restored");
 }

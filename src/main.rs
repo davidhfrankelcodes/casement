@@ -24,6 +24,7 @@ mod tree;
 mod ui_tests;
 
 use actions::Action;
+use app::Origin;
 use eframe::egui;
 use serde_json::Value;
 use settings::{LaunchMode, Windowing};
@@ -60,6 +61,11 @@ fn main() -> ExitCode {
             cli.actions.extend(a.iter().filter_map(|v| Action::from_json(v).ok()));
         }
     }
+    let restore = std::env::var(app::RESTORE_ENV).ok();
+    if restore.is_some() {
+        // Safe, as above
+        unsafe { std::env::remove_var(app::RESTORE_ENV) };
+    }
     let settings = settings::Settings::load();
 
     if cli.quake {
@@ -88,7 +94,7 @@ fn main() -> ExitCode {
         }
         ipc::Target::New(n) => name = n,
     }
-    match run(settings, cli, name, adopted) {
+    match run(settings, cli, name, adopted, restore) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("casement: could not open a window: {e}");
@@ -122,7 +128,13 @@ fn summon(w: &ipc::Window, cli: &cli::Cli) -> ExitCode {
 
 type Adopted = Option<(transfer::Package, std::os::unix::net::UnixStream)>;
 
-fn run(settings: settings::Settings, cli: cli::Cli, name: String, adopted: Adopted) -> Result<(), Box<dyn std::error::Error>> {
+fn run(
+    settings: settings::Settings,
+    cli: cli::Cli,
+    name: String,
+    adopted: Adopted,
+    restore: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let g = &settings.globals;
     let mode = g.launch_mode;
     let (cols, rows) = cli.size.unwrap_or((g.initial_cols, g.initial_rows));
@@ -168,7 +180,8 @@ fn run(settings: settings::Settings, cli: cli::Cli, name: String, adopted: Adopt
                 .inspect_err(|e| eprintln!("casement: other instances can't reach this window: {e}"))
                 .ok();
             let (tab, confirm) = adopted.unzip();
-            let app = app::App::new(&cc.egui_ctx, settings, app_bridge, server, cli.actions, cli.focus || is_quake, tab);
+            let origin = tab.map(Origin::Tab).or(restore.map(Origin::Window)).unwrap_or(Origin::Nothing);
+            let app = app::App::new(&cc.egui_ctx, settings, app_bridge, server, cli.actions, cli.focus || is_quake, origin);
             if let Some(mut s) = confirm {
                 use std::io::Write;
                 writeln!(s, "ok")?;
