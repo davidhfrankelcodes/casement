@@ -390,6 +390,11 @@ impl SettingsUi {
         }
     }
 
+    /// Forget about recording a shortcut, because the settings are out of sight.
+    pub fn stop_recording(&mut self) {
+        self.recording = None;
+    }
+
     /// Take a key press while a shortcut is being recorded.
     pub fn capture_key(&mut self, k: &KeyEv) -> bool {
         let Some(id) = &self.recording else { return false };
@@ -1143,18 +1148,19 @@ fn control(ui: &mut Ui, path: &str, label: &str, kind: &Kind, v: &Value, r: &Set
         }
         Int(lo, hi) => {
             let mut n = v.as_i64().unwrap_or(0);
-            let e = ui.add(egui::DragValue::new(&mut n).range(*lo..=*hi));
+            let e = ui.add(egui::DragValue::new(&mut n).range(*lo..=*hi).clamp_existing_to_range(false));
             name(&e);
             if e.changed() {
                 new = Some(n.into());
             }
         }
         Slider(lo, hi, scale, suffix) => {
-            let mut f = (v.as_f64().unwrap_or(0.0) / scale).round();
-            let e = ui.add(egui::Slider::new(&mut f, *lo..=*hi).step_by(1.0).suffix(*suffix));
+            // Whatever is in settings.json is shown as it is, up to the noise of the division
+            let mut f = (v.as_f64().unwrap_or(0.0) / scale * 100.0).round() / 100.0;
+            let e = ui.add(egui::Slider::new(&mut f, *lo..=*hi).step_by(1.0).clamping(egui::SliderClamping::Edits).suffix(*suffix));
             name(&e);
             if e.changed() {
-                new = Some(if *scale == 1.0 { json!(f as i64) } else { json!((f * scale * 100.0).round() / 100.0) });
+                new = Some(if *scale == 1.0 && f.fract() == 0.0 { json!(f as i64) } else { json!((f * scale * 100.0).round() / 100.0) });
             }
         }
         Enum(options) => {

@@ -4,10 +4,11 @@ use crate::cli::split_words;
 use crate::settings::{Profile, expand};
 use crate::snapshot::{Snapshot, Text};
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::cell::Hyperlink as CellLink;
+use alacritty_terminal::term::cell::{Flags, Hyperlink as CellLink};
+use alacritty_terminal::term::color::COUNT;
 use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Handler, Hyperlink, Processor, Rgb, Timeout};
@@ -28,6 +29,25 @@ pub type Term = alacritty_terminal::Term<Proxy>;
 /// so marks follow their text through scrolling, reflow and history eviction.
 const PROMPT: &str = "casement-prompt:";
 const COMMAND: &str = "casement-command:";
+
+/// Where the cursor is drawn, and how. `Term::renderable_content` knows too, but it panics when half
+/// of a wide character is left behind in the first column.
+pub fn cursor(t: &Term) -> (Point, CursorShape) {
+    let mut p = t.grid().cursor.point;
+    if p.column > 0 && t.grid()[p].flags.contains(Flags::WIDE_CHAR_SPACER) {
+        p.column -= 1;
+    }
+    (p, if t.mode().contains(TermMode::SHOW_CURSOR) { t.cursor_style().shape } else { CursorShape::Hidden })
+}
+
+/// To be called after any output. Scrolling only part of the screen can move a view that is scrolled
+/// back further than there is history.
+fn stay_in_history(t: &mut Term) {
+    if t.grid().display_offset() > t.history_size() {
+        t.scroll_display(Scroll::Bottom);
+        t.scroll_display(Scroll::Top);
+    }
+}
 
 pub fn is_mark_uri(uri: &str) -> bool {
     uri.starts_with(PROMPT) || uri.starts_with(COMMAND)
@@ -58,6 +78,8 @@ pub struct Mark {
 pub struct Shared {
     pub events: Mutex<Vec<TermEvent>>,
     pub palette: Mutex<Vec<Rgb>>,
+    /// Colors that the program has changed, by their index in the palette.
+    colors: Mutex<HashMap<usize, Rgb>>,
     pub size: Mutex<WindowSize>,
     /// Bumped whenever output arrives.
     pub generation: AtomicU64,
@@ -132,8 +154,9 @@ impl EventListener for Proxy {
                 let _ = self.tx.send(s.into_bytes());
             }
             Event::ColorRequest(i, f) => {
-                if let Some(c) = self.shared.palette.lock().unwrap().get(i) {
-                    let _ = self.tx.send(f(*c).into_bytes());
+                let set = self.shared.colors.lock().unwrap().get(&i).copied();
+                if let Some(c) = set.or_else(|| self.shared.palette.lock().unwrap().get(i).copied()) {
+                    let _ = self.tx.send(f(c).into_bytes());
                 }
             }
             Event::TextAreaSizeRequest(f) => {
@@ -202,6 +225,7 @@ impl Session {
         let shared = Arc::new(Shared {
             events: Default::default(),
             palette: Default::default(),
+            colors: Default::default(),
             size: Mutex::new(win),
             generation: AtomicU64::new(1),
             progress: Default::default(),
@@ -419,6 +443,7 @@ impl Session {
         let size = GridSize { cols: state.screen.cols, rows: state.screen.rows };
         let (mut s, rx) = Self::blank(p, word_delimiters, size, cell, ctx);
         state.screen.restore(&mut s.term.lock());
+        s.shared.note_colors(&s.term.lock());
         *s.shared.cwd.lock().unwrap() = state.cwd;
         *s.shared.progress.lock().unwrap() = state.progress;
         s.shared.mark_id.store(state.mark_id, Relaxed);
@@ -454,7 +479,9 @@ impl Session {
 
     /// Show text as if the program had printed it.
     pub fn print(&self, text: &str) {
-        Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new().advance(&mut *self.term.lock(), text.as_bytes());
+        let mut t = self.term.lock();
+        Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new().advance(&mut *t, text.as_bytes());
+        stay_in_history(&mut t);
         self.shared.generation.fetch_add(1, Relaxed);
     }
 
@@ -582,6 +609,11 @@ impl Session {
 }
 
 impl Shared {
+    /// Questions about colors are answered while the terminal is busy, so keep a copy at hand.
+    fn note_colors(&self, t: &Term) {
+        *self.colors.lock().unwrap() = (0..COUNT).filter_map(|i| Some((i, t.colors()[i]?))).collect();
+    }
+
     /// The program has ended with this status, or signal.
     fn ended(&self, r: Result<i32, i32>, drained: &AtomicBool) {
         // Let the last output land first. A background job may hold the PTY open, so don't wait for long.
@@ -669,6 +701,7 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
                 handle_osc(&osc, &mut t, shared);
             }
             parser.advance(&mut *t, &data[from..]);
+            stay_in_history(&mut t);
         }
         shared.generation.fetch_add(1, Relaxed);
         shared.ctx.request_repaint();
@@ -676,6 +709,11 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
     if !unread.is_empty() {
         show(&mut parser, &mut scanner, &unread);
     }
+    let stop_sync = |parser: &mut Processor| {
+        let mut t = term.lock();
+        parser.stop_sync(&mut *t);
+        stay_in_history(&mut t);
+    };
     let pty = file.as_raw_fd();
     let poll = |stop_fd: i32, timeout: i32| {
         let fd = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
@@ -689,7 +727,7 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
             // Nothing more to read means the last sequence is complete, unless it visibly isn't
             let wait = if scanner.state == Scan::Ground { 0 } else { 50 };
             if stopping > 64 || !poll(-1, wait).0 {
-                parser.stop_sync(&mut *term.lock());
+                stop_sync(&mut parser);
                 return vec![];
             }
             stopping += 1;
@@ -712,7 +750,7 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
                 continue;
             }
             if !data {
-                parser.stop_sync(&mut *term.lock());
+                stop_sync(&mut parser);
                 shared.generation.fetch_add(1, Relaxed);
                 shared.ctx.request_repaint();
                 continue;
@@ -730,7 +768,7 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
         {
             show(&mut parser, &mut scanner, &buf[..=i]);
             if scanner.state == Scan::Ground {
-                parser.stop_sync(&mut *term.lock());
+                stop_sync(&mut parser);
                 return buf[i + 1..n].to_vec();
             }
             show(&mut parser, &mut scanner, &buf[i + 1..n]);
@@ -747,7 +785,7 @@ fn handle_osc(osc: &[u8], term: &mut Term, shared: &Shared) {
     let tag = |prefix: &str, id: u32| Some(Hyperlink { id: Some(format!("{prefix}{id}")), uri: format!("{prefix}{id}") });
     match parts.next() {
         Some("7") => {
-            let rest = &s[2..];
+            let rest = s.get(2..).unwrap_or("");
             let path = rest.strip_prefix("file://").map_or(rest, |r| r.find('/').map_or("", |i| &r[i..]));
             *shared.cwd.lock().unwrap() = Some(percent_decode(path));
         }
@@ -759,10 +797,11 @@ fn handle_osc(osc: &[u8], term: &mut Term, shared: &Shared) {
                     *shared.progress.lock().unwrap() = (state, pct.min(100));
                 }
             }
-            Some("9") => *shared.cwd.lock().unwrap() = Some(s[4..].trim_matches('"').to_string()),
+            Some("9") => *shared.cwd.lock().unwrap() = Some(s.get(4..).unwrap_or("").trim_matches('"').to_string()),
             Some(_) => shared.events.lock().unwrap().push(TermEvent::Notify(s[2..].to_string())),
             None => {}
         },
+        Some("4" | "10" | "11" | "12" | "104" | "110" | "111" | "112") => shared.note_colors(term),
         Some("777") if parts.next() == Some("notify") => {
             shared.events.lock().unwrap().push(TermEvent::Notify(parts.collect::<Vec<_>>().join(": ")));
         }

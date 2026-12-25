@@ -146,6 +146,9 @@ impl Server {
         let d = dir();
         std::fs::create_dir_all(&d)?;
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
+        // Windows often start together, and mustn't pick the same id
+        let lock = std::fs::File::options().write(true).create(true).truncate(false).open(d.join("lock"))?;
+        lock.lock()?;
         let taken = windows();
         let id = (1..).find(|i| !taken.iter().any(|w| w.id == *i)).unwrap();
         let base = d.join(std::process::id().to_string());
