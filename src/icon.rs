@@ -2,11 +2,13 @@
 //!
 //! Letting the GPU shrink a 512 pixel image to 16 would skip most of it, so that is done here.
 
-use eframe::egui::{self, Color32, Pos2, Rect, pos2, vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, TextureHandle, pos2, vec2};
 use image::imageops::FilterType;
 use image::{ImageBuffer, Rgba, RgbaImage};
 use resvg::{tiny_skia, usvg};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::{Arc, Mutex};
 
 /// Fit an image inside a square of `side` pixels.
 fn fit(img: &RgbaImage, side: u32) -> egui::ColorImage {
@@ -49,25 +51,85 @@ fn load(data: &[u8], side: u32) -> Option<egui::ColorImage> {
     }
 }
 
-fn key(path: &str, side: u32) -> String {
-    format!("{path}\0{side}")
+enum Icon {
+    Loading,
+    Ready(TextureHandle),
+    /// There is no such image.
+    Missing,
+}
+
+/// Every icon in use, by path and size in pixels. Loading a large image takes longer than a frame may,
+/// so that happens on other threads.
+#[derive(Clone, Default)]
+struct Icons(Arc<Mutex<HashMap<(String, u32), Icon>>>);
+
+fn icons(ctx: &egui::Context) -> Icons {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Icons>(egui::Id::NULL).clone())
+}
+
+/// Load icons in the background, one after the other.
+fn start(ctx: &egui::Context, paths: Vec<String>, side: u32) {
+    let (ctx, icons) = (ctx.clone(), icons(ctx));
+    std::thread::spawn(move || {
+        for path in paths {
+            let img = std::fs::read(crate::settings::expand(&path)).ok().and_then(|b| load(&b, side));
+            let icon = img.map_or(Icon::Missing, |i| Icon::Ready(ctx.load_texture(&path, i, egui::TextureOptions::LINEAR)));
+            icons.0.lock().unwrap().insert((path, side), icon);
+            ctx.request_repaint();
+        }
+    });
+}
+
+fn side(ctx: &egui::Context, size: f32) -> u32 {
+    (size * ctx.pixels_per_point()).round().max(1.0) as u32
+}
+
+/// Whether an `icon` setting names a file, rather than being an emoji or a symbol.
+pub fn is_file(icon: &str) -> bool {
+    icon != "none" && (icon.chars().count() > 8 || icon.contains(['/', '.']))
+}
+
+/// Get icons ready to be shown at `size`, and read ones that are already in use again. Those stay
+/// on screen until the new ones are there.
+pub fn prepare(ctx: &egui::Context, paths: impl Iterator<Item = String>, size: f32) {
+    let side = side(ctx, size);
+    let mut all: Vec<String> = paths.collect();
+    {
+        let icons = icons(ctx);
+        let mut icons = icons.0.lock().unwrap();
+        icons.retain(|k, _| k.1 == side);
+        all.extend(icons.keys().map(|k| k.0.clone()));
+        all.sort();
+        all.dedup();
+        for path in &all {
+            icons.entry((path.clone(), side)).or_insert(Icon::Loading);
+        }
+    }
+    start(ctx, all, side);
 }
 
 /// Forget an icon, so that its file is read again.
-pub fn forget(path: &str, cache: &mut HashMap<String, Option<egui::TextureHandle>>) {
-    cache.retain(|k, _| k.split('\0').next() != Some(path));
+pub fn forget(ctx: &egui::Context, path: &str) {
+    icons(ctx).0.lock().unwrap().retain(|k, _| k.0 != path);
 }
 
 /// Draw an image file in `r`, keeping its shape. False if it can't be read.
-pub fn paint(p: &egui::Painter, r: Rect, path: &str, cache: &mut HashMap<String, Option<egui::TextureHandle>>) -> bool {
+pub fn paint(p: &egui::Painter, r: Rect, path: &str) -> bool {
     let ctx = p.ctx();
     let ppp = ctx.pixels_per_point();
-    let side = (r.width().min(r.height()) * ppp).round().max(1.0) as u32;
-    let tex = cache.entry(key(path, side)).or_insert_with(|| {
-        let bytes = std::fs::read(crate::settings::expand(path)).ok()?;
-        Some(ctx.load_texture(path, load(&bytes, side)?, egui::TextureOptions::LINEAR))
-    });
-    let Some(tex) = tex else { return false };
+    let side = side(ctx, r.width().min(r.height()));
+    let tex = match icons(ctx).0.lock().unwrap().entry((path.to_string(), side)) {
+        Entry::Occupied(e) => match e.get() {
+            Icon::Loading => return true,
+            Icon::Ready(t) => t.clone(),
+            Icon::Missing => return false,
+        },
+        Entry::Vacant(e) => {
+            e.insert(Icon::Loading);
+            start(ctx, vec![path.to_string()], side);
+            return true;
+        }
+    };
     // One image pixel per screen pixel, exactly
     let [w, h] = tex.resolution();
     let size = vec2(w as f32, h as f32);

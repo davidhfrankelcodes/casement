@@ -781,6 +781,25 @@ fn scrolling_below_a_header_keeps_the_view_in_history() {
 }
 
 #[test]
+fn a_huge_icon_does_not_hold_up_the_menu() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("huge.png");
+    image::RgbaImage::from_pixel(3000, 3000, image::Rgba([255, 0, 255, 255])).save(&path).unwrap();
+    let mut u = start(json!({ "defaultProfile": "{2}", "profiles": { "defaults": { "icon": path } } }));
+    let magenta = |u: &mut Ui| u.shot("icons").pixels().filter(|p| p.0[0] > 240 && p.0[1] < 20 && p.0[2] > 240).count();
+    let t = Instant::now();
+    while magenta(&mut u) < 24 * 24 {
+        assert!(t.elapsed() < Duration::from_secs(10), "the icon never showed up");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // It stays on screen while settings are applied again
+    let ctx = u.h.ctx.clone();
+    let s = u.app().settings.clone();
+    u.app().apply_settings(&ctx, s);
+    assert!(magenta(&mut u) >= 24 * 24);
+}
+
+#[test]
 #[ignore = "takes as long as FUZZ_SECS says"]
 fn random_input_never_panics() {
     let secs: u64 = std::env::var("FUZZ_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(20);

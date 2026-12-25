@@ -516,30 +516,23 @@ impl SettingsUi {
                         (Page::NewTabMenu, "New tab menu"),
                         (Page::Actions, "Actions"),
                     ] {
-                        self.nav(ui, p, l, l);
+                        self.nav(ui, p, l, l, 0.0);
                     }
                     ui.add_space(8.0);
                     ui.weak("Profiles");
-                    self.nav(ui, Page::Defaults, "Defaults", "Defaults");
+                    self.nav(ui, Page::Defaults, "Defaults", "Defaults", 0.0);
                     let names: Vec<String> =
                         profile_list(&self.draft).iter().map(|p| p["name"].as_str().unwrap_or("Unnamed").to_string()).collect();
                     for (i, n) in names.iter().enumerate() {
-                        let r = self.nav(ui, Page::Profile(i), &format!("       {n}"), n);
+                        let r = self.nav(ui, Page::Profile(i), n, n, crate::app::ICON_STEP);
                         let icon = resolved.profiles.get(i).and_then(|p| p.icon.clone());
                         let at = Rect::from_center_size(r.left_center() + vec2(22.0, 0.0), vec2(16.0, 16.0));
-                        crate::app::paint_profile_icon(
-                            ui.painter(),
-                            engine,
-                            &mut self.images,
-                            at,
-                            icon.as_deref(),
-                            ui.visuals().text_color(),
-                        );
+                        crate::app::paint_profile_icon(ui.painter(), engine, at, icon.as_deref(), ui.visuals().text_color());
                     }
-                    self.nav(ui, Page::AddProfile, "+  Add a new profile", "Add a new profile");
+                    self.nav(ui, Page::AddProfile, "+  Add a new profile", "Add a new profile", 0.0);
                     ui.add_space(8.0);
                     ui.separator();
-                    if nav_item(ui, false, "Open JSON file", "Open JSON file").clicked() {
+                    if nav_item(ui, false, "Open JSON file", "Open JSON file", 0.0).clicked() {
                         out = Some(Outcome::OpenJson);
                     }
                 });
@@ -569,8 +562,8 @@ impl SettingsUi {
         out
     }
 
-    fn nav(&mut self, ui: &mut Ui, p: Page, text: &str, label: &str) -> Rect {
-        let resp = nav_item(ui, self.page == p, text, label);
+    fn nav(&mut self, ui: &mut Ui, p: Page, text: &str, label: &str, indent: f32) -> Rect {
+        let resp = nav_item(ui, self.page == p, text, label, indent);
         if resp.clicked() {
             self.page = p;
             self.section = Section::General;
@@ -652,7 +645,7 @@ impl SettingsUi {
         if let Some(v) = &new
             && *path == "icon"
         {
-            crate::icon::forget(v.as_str().unwrap_or(""), &mut self.images);
+            crate::icon::forget(ui.ctx(), v.as_str().unwrap_or(""));
         }
         if reset {
             unset(self.layer(&l), path);
@@ -1066,7 +1059,8 @@ fn replace_scheme(v: &mut Value, old: &str, new: &str) {
     }
 }
 
-fn nav_item(ui: &mut Ui, on: bool, text: &str, label: &str) -> egui::Response {
+/// `indent` leaves room for an icon before the text.
+fn nav_item(ui: &mut Ui, on: bool, text: &str, label: &str, indent: f32) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let fg = ui.visuals().text_color();
@@ -1077,7 +1071,7 @@ fn nav_item(ui: &mut Ui, on: bool, text: &str, label: &str) -> egui::Response {
         ui.painter().rect_filled(Rect::from_min_size(pos2(r.min.x, r.min.y + 8.0), vec2(3.0, 16.0)), 1.5, ui.visuals().selection.bg_fill);
     }
     ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).text(
-        pos2(r.min.x + 14.0, r.center().y),
+        pos2(r.min.x + 14.0 + indent, r.center().y),
         egui::Align2::LEFT_CENTER,
         text,
         egui::FontId::proportional(13.5),
