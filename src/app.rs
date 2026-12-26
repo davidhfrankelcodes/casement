@@ -93,8 +93,8 @@ pub enum Origin {
     Nothing,
     /// A tab from another window.
     Tab(Package),
-    /// A window from last time, by the id it was saved under.
-    Window(String),
+    /// A window from last time, by the id it was saved under, and how it gets to where it was.
+    Window(String, Option<place::Placing>),
 }
 
 /// Tells a window started to restore another one which that is.
@@ -169,8 +169,8 @@ pub struct App {
     on_top: bool,
     style_key: String,
     title: String,
-    /// The id and workspace of a window that is opening where it was last time.
-    placing: Option<(String, String)>,
+    /// For a window that is opening where it was last time.
+    placing: Option<place::Placing>,
     place: place::Tracker,
     quitting: bool,
     was_focused: bool,
@@ -289,9 +289,9 @@ impl App {
                 app.adopt(ctx, p, None);
                 return app;
             }
-            Origin::Window(id) => {
+            Origin::Window(id, placing) => {
+                app.placing = placing;
                 if let Some(w) = state::window(&id) {
-                    app.placing = w.workspace.clone().filter(|_| quake::on_hyprland()).map(|ws| (id, ws));
                     app.restore_window(ctx, w);
                 }
                 if app.tabs.is_empty() {
@@ -784,8 +784,8 @@ impl App {
         }
         self.saved.checked = Instant::now();
         let layout = self.layout();
-        let workspace = if closing { self.place.get_now() } else { self.place.get() };
-        let as_text = format!("{workspace:?} {layout}");
+        let place = if closing { self.place.get_now() } else { self.place.get() };
+        let as_text = format!("{place:?} {layout}");
         if !closing && as_text == self.saved.layout && !(new_text && (force || self.saved.text_at.elapsed() >= SAVE_TEXT)) {
             return;
         }
@@ -795,7 +795,7 @@ impl App {
         }
         let text = keep.then(|| self.text_saver());
         let name = self.server.as_ref().map_or(String::new(), |s| s.name.clone());
-        let w = state::Window::new(self.window_id.clone(), name, layout, workspace);
+        let w = state::Window::new(self.window_id.clone(), name, layout, place);
         self.saved.closed = closing;
         let save = move || state::save_window(w, text.map(|t| t()), closing);
         if force {
@@ -1427,6 +1427,17 @@ impl App {
 
     /// Everything that must happen even while the window is hidden.
     pub fn tick(&mut self, ctx: &egui::Context) {
+        // Not when drawing, which hidden windows don't
+        if ctx.input(|i| i.viewport().close_requested()) {
+            let many = self.tabs.iter().filter(|t| t.root.is_some()).count() > 1;
+            let ask = !self.quitting && self.settings.globals.confirm_close_all_tabs && many;
+            // Even when asking first: at logout there may be no time for an answer
+            self.save_layout(ctx, true, !ask);
+            if ask {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.dialog = Some(Dialog::CloseWindow);
+            }
+        }
         if self.unsized_quake
             && self.is_quake()
             && let Some(m) = ctx.input(|i| i.viewport().monitor_size)
@@ -1638,16 +1649,6 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
         }
-        if ctx.input(|i| i.viewport().close_requested()) {
-            let many = self.tabs.iter().filter(|t| t.root.is_some()).count() > 1;
-            let ask = !self.quitting && self.settings.globals.confirm_close_all_tabs && many;
-            // Even when asking first: at logout there may be no time for an answer
-            self.save_layout(&ctx, true, !ask);
-            if ask {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.dialog = Some(Dialog::CloseWindow);
-            }
-        }
         let dark = self.dark(&ctx);
         let theme = self.settings.theme(dark);
         self.style(&ctx, &theme);
@@ -1709,15 +1710,14 @@ impl App {
     }
 
     fn title(&mut self, ctx: &egui::Context) {
-        if let Some((id, ws)) = &self.placing {
+        if self.placing.is_some() {
             // The window appears with its first frame, and until then its title says where it goes.
             // On a hidden workspace, the second frame is the last one until it is shown.
             if ctx.cumulative_frame_nr() == 0 {
                 ctx.request_repaint();
                 return;
             }
-            place::done(id, ws);
-            self.placing = None;
+            self.placing.take().unwrap().done();
         }
         let t = if self.settings.globals.show_terminal_title_in_titlebar {
             self.tab().map_or("Sashlight".into(), |t| t.title())

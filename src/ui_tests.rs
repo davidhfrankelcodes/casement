@@ -1283,6 +1283,28 @@ fn the_snippets_list_keeps_up() {
 }
 
 #[test]
+fn a_hidden_window_asks_before_closing_many_tabs() {
+    let mut u = start(json!({ "defaultProfile": "{2}" }));
+    let ctx = u.h.ctx.clone();
+    // Hidden windows aren't drawn: all they get is this
+    let close = |u: &mut Ui| {
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        let out = ctx.run_logic(&input, |ctx| u.app().tick(ctx));
+        let commands = out.viewport_commands.get(&egui::ViewportId::ROOT).cloned().unwrap_or_default();
+        !commands.contains(&egui::ViewportCommand::CancelClose)
+    };
+    assert!(close(&mut u));
+    u.app().run(&ctx, &Action::simple("newTab"));
+    assert!(!close(&mut u));
+    // The question is there once the window is
+    u.steps(3);
+    assert!(u.h.query_by_label("Close all").is_some());
+    u.click("Cancel");
+    assert_eq!(u.app().tabs.len(), 2);
+}
+
+#[test]
 fn tabs_and_panes_stay_consistent() {
     let mut u = start(json!({ "defaultProfile": "{2}", "newTabPosition": "afterCurrentTab" }));
     let ctx = u.h.ctx.clone();

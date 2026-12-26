@@ -175,12 +175,16 @@ fn run(
     {
         viewport = viewport.with_position([x, y]);
     }
+    let mut placing = None;
     if let Some(id) = &restore
         && quake::on_hyprland()
-        && let Some(ws) = state::window(id).and_then(|w| w.workspace)
+        && let Some(at) = state::window(id).and_then(|w| w.place())
     {
-        match place::prepare(id, &ws) {
-            Ok(()) => viewport = viewport.with_title(place::title(id)),
+        match place::Placing::prepare(id, at) {
+            Ok(p) => {
+                viewport = viewport.with_title(place::title(id));
+                placing = Some(p);
+            }
             Err(e) => eprintln!("sashlight: could not open the window where it was: {e}"),
         }
     }
@@ -209,7 +213,7 @@ fn run(
                 .inspect_err(|e| eprintln!("sashlight: other instances can't reach this window: {e}"))
                 .ok();
             let (tab, confirm) = adopted.unzip();
-            let origin = tab.map(Origin::Tab).or(restore.map(Origin::Window)).unwrap_or(Origin::Nothing);
+            let origin = tab.map(Origin::Tab).or(restore.map(|id| Origin::Window(id, placing))).unwrap_or(Origin::Nothing);
             let app = app::App::new(&cc.egui_ctx, settings, app_bridge, server, cli.actions, cli.focus || is_quake, origin);
             if let Some(mut s) = confirm {
                 use std::io::Write;

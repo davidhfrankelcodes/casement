@@ -110,7 +110,8 @@ The windows from last time are the last one you closed, any closed within ten se
 logging out keeps them all), and any that were killed.
 
 On Hyprland with a Lua config, the window you open stays where you opened it, and the others go back
-to the workspaces they were on. Elsewhere, your compositor decides where they appear.
+to the workspaces they were on. A workspace that isn't there anymore is made again on the monitor it
+was on, whichever port that is plugged into now. Elsewhere, your compositor decides where they appear.
 
 ## Command line
 
