@@ -62,7 +62,11 @@ impl App {
         let was_active = self.active;
         let r = self.detach_tab(ctx, i).and_then(|p| {
             let r = match to {
-                Some(w) => ipc::give(w, &p),
+                Some(w) => {
+                    // The user goes where the tab goes
+                    ipc::pass_token(w, self.activator.as_mut().and_then(|a| a.request()));
+                    ipc::give(w, &p)
+                }
                 None => transfer::send_to_new_window(name, &p),
             };
             r.map_err(|e| {
