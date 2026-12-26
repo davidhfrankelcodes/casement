@@ -35,8 +35,11 @@ struct Contents {
     panes: Vec<(pane::State, bool)>,
 }
 
+/// Raise this when `Contents` changes between releases.
+const FORMAT: u32 = 2;
+
 pub fn hello() -> serde_json::Value {
-    serde_json::json!({ "adopt": env!("CARGO_PKG_VERSION") })
+    serde_json::json!({ "adopt": format!("{}/{FORMAT}", env!("CARGO_PKG_VERSION")) })
 }
 
 /// Read one short line without taking any bytes, or descriptors, that come after it.

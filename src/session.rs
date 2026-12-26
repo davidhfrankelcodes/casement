@@ -786,8 +786,11 @@ fn handle_osc(osc: &[u8], term: &mut Term, shared: &Shared) {
     match parts.next() {
         Some("7") => {
             let rest = s.get(2..).unwrap_or("");
-            let path = rest.strip_prefix("file://").map_or(rest, |r| r.find('/').map_or("", |i| &r[i..]));
-            *shared.cwd.lock().unwrap() = Some(percent_decode(path));
+            let (host, path) = rest.strip_prefix("file://").map_or(("", rest), |r| r.split_at(r.find('/').unwrap_or(r.len())));
+            // Over ssh, it is a folder on another machine
+            if is_this_machine(host) {
+                *shared.cwd.lock().unwrap() = Some(percent_decode(path));
+            }
         }
         Some("9") => match parts.next() {
             Some("4") => {
@@ -829,6 +832,12 @@ fn handle_osc(osc: &[u8], term: &mut Term, shared: &Shared) {
         }
         _ => {}
     }
+}
+
+fn is_this_machine(host: &str) -> bool {
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let short = |h: &str| h.trim().split('.').next().unwrap_or("").to_lowercase();
+    host.is_empty() || short(host) == "localhost" || host == "127.0.0.1" || short(host) == short(&name)
 }
 
 fn percent_decode(s: &str) -> String {
@@ -998,7 +1007,7 @@ pub mod tests {
 
     #[test]
     fn marks_survive_scrolling_and_reflow() {
-        let script = r"printf '\033]133;A\007$ \033]133;B\007first\033]133;C\007\n'; seq 1 30; printf '\033]133;D;0\007\033]133;A\007$ \033]133;B\007second cmd\033]133;C\007\nout\n\033]133;D;1\007\033]133;A\007$ \033]133;B\007'; printf '\033]9;4;1;42\007\033]7;file://host/usr\007'";
+        let script = r"printf '\033]133;A\007$ \033]133;B\007first\033]133;C\007\n'; seq 1 30; printf '\033]133;D;0\007\033]133;A\007$ \033]133;B\007second cmd\033]133;C\007\nout\n\033]133;D;1\007\033]133;A\007$ \033]133;B\007'; printf '\033]9;4;1;42\007\033]7;file://localhost/usr\007'";
         let mut s = run(&format!("sh -c {}", crate::cli::quote(script)));
         let _ = wait_exit(&s);
         assert_eq!(*s.shared.progress.lock().unwrap(), (1, 42));

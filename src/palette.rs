@@ -28,35 +28,39 @@ pub struct Palette {
 
 /// Subsequence match, scored so that word starts and unbroken runs rank first.
 pub fn fuzzy(needle: &str, hay: &str) -> Option<(i32, Vec<usize>)> {
-    let n: Vec<char> = needle.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
-    let h: Vec<char> = hay.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
+    let fold = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let n: Vec<char> = needle.chars().filter(|c| !c.is_whitespace()).map(fold).collect();
+    let h: Vec<char> = hay.chars().map(fold).collect();
     if n.is_empty() {
         return Some((0, vec![]));
     }
-    let mut best: Option<(i32, Vec<usize>)> = None;
-    for start in (0..h.len()).filter(|i| h[*i] == n[0]) {
-        let (mut score, mut at, mut last) = (0, vec![], None::<usize>);
-        let mut i = start;
-        for &c in &n {
-            // Prefer the start of a word over the next occurrence
-            let rest = i..h.len();
-            let word = rest.clone().find(|&j| h[j] == c && (j == 0 || !h[j - 1].is_alphanumeric()));
-            let next = rest.clone().find(|&j| h[j] == c);
-            let Some(j) = (if last.is_some_and(|l| next == Some(l + 1)) { next } else { word.or(next) }) else { break };
-            score += if j == 0 || !h[j - 1].is_alphanumeric() { 8 } else { 1 };
-            score += if last.is_some_and(|l| l + 1 == j) { 6 } else { 0 };
-            last = Some(j);
-            at.push(j);
-            i = j + 1;
-        }
-        if at.len() == n.len() {
-            score -= (h.len() as i32) / 8;
-            if best.as_ref().is_none_or(|b| score > b.0) {
-                best = Some((score, at));
+    // For each character of the needle, the best score with it at each place, and where the one before it is
+    let mut rows: Vec<Vec<Option<(i32, usize)>>> = vec![];
+    for (i, c) in n.iter().enumerate() {
+        let mut row = vec![None; h.len()];
+        let mut before: Option<(i32, usize)> = None;
+        for j in 0..h.len() {
+            let last = |k: usize| rows.last().and_then(|r| r[k]).map(|(s, _)| s);
+            let mut from = if i == 0 { Some((0, 0)) } else { before };
+            if i > 0 && j > 0 {
+                let run = last(j - 1).map(|s| (s + 6, j - 1));
+                from = if run.map(|r| r.0) >= from.map(|f| f.0) { run } else { from };
+                before = if last(j - 1) > before.map(|b| b.0) { last(j - 1).map(|s| (s, j - 1)) } else { before };
+            }
+            if h[j] == *c {
+                let score = if j == 0 || !h[j - 1].is_alphanumeric() { 8 } else { 1 };
+                row[j] = from.map(|(s, k)| (s + score, k));
             }
         }
+        rows.push(row);
     }
-    best
+    let end = (0..h.len()).rev().filter(|j| rows[n.len() - 1][*j].is_some()).max_by_key(|j| rows[n.len() - 1][*j])?;
+    let (mut at, mut j) = (vec![end], end);
+    for row in rows[1..].iter().rev() {
+        j = row[j]?.1;
+        at.insert(0, j);
+    }
+    Some((rows[n.len() - 1][end]?.0 - h.len() as i32 / 8, at))
 }
 
 impl Palette {
@@ -262,5 +266,24 @@ mod tests {
         let s = |n, h| fuzzy(n, h).unwrap().0;
         assert!(s("tab", "New tab") > s("tab", "Toggle always on top... b"));
         assert!(s("split r", "Split pane right") > s("split r", "Split pane up, or"));
+    }
+
+    #[test]
+    fn any_part_of_a_name_finds_it() {
+        let s = crate::settings::Settings::from_text("/x".into(), "{}".into());
+        let mut missed = vec![];
+        for c in &s.actions.commands {
+            let name: Vec<char> = c.name.chars().collect();
+            for a in 0..name.len() {
+                for b in a + 1..=name.len() {
+                    let part: String = name[a..b].iter().collect();
+                    if fuzzy(&part, &c.name).is_none() {
+                        missed.push(format!("{part:?} in {:?}", c.name));
+                    }
+                }
+            }
+        }
+        assert!(missed.is_empty(), "{} missed, such as {:?}", missed.len(), &missed[..missed.len().min(5)]);
+        assert!(fuzzy("İstanbul", "İstanbul").is_some());
     }
 }

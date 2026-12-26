@@ -86,6 +86,7 @@ struct Screen {
     lines: Vec<Vec<Run>>,
     pen: Pen,
     saved: Pen,
+    /// The keyboard mode in use. Only kept because saved text files have it.
     kitty: u8,
 }
 
@@ -110,8 +111,7 @@ impl Screen {
             }
             lines.push(runs);
         }
-        let kitty = KITTY.iter().enumerate().filter(|(_, m)| t.mode().contains(**m)).map(|(i, _)| 1 << i).sum();
-        Screen { history, lines, pen: Pen::take(&g.cursor), saved: Pen::take(&g.saved_cursor), kitty }
+        Screen { history, lines, pen: Pen::take(&g.cursor), saved: Pen::take(&g.saved_cursor), kitty: keyboard(t) }
     }
 
     fn restore(&self, t: &mut Term) {
@@ -146,6 +146,8 @@ pub struct Snapshot {
     mode: u32,
     colors: Vec<(u16, [u8; 3])>,
     cursor: Option<(u8, bool)>,
+    /// Keyboard modes that programs have stacked up on the primary and alternate screen, oldest first.
+    keyboard: [Vec<u8>; 2],
 }
 
 /// What was printed in a terminal, to be shown again above a new program.
@@ -188,6 +190,22 @@ impl Text {
     }
 }
 
+fn keyboard(t: &Term) -> u8 {
+    KITTY.iter().enumerate().filter(|(_, m)| t.mode().contains(**m)).map(|(i, _)| 1 << i).sum()
+}
+
+/// The stack of keyboard modes. It can only be read by taking it apart.
+fn unstack(t: &mut Term) -> Vec<u8> {
+    let mut all = vec![];
+    for _ in 0..32 {
+        all.push(keyboard(t));
+        feed(t, "\x1b[<u");
+    }
+    all.truncate(all.iter().rposition(|k| *k != 0).map_or(0, |i| i + 1));
+    all.reverse();
+    all
+}
+
 fn feed(t: &mut Term, s: &str) {
     Processor::<StdSyncHandler>::new().advance(t, s.as_bytes());
 }
@@ -200,10 +218,11 @@ impl Snapshot {
         let cursor = SHAPES.iter().position(|s| *s == style.shape).map(|i| (i as u8, style.blinking));
         let colors = (0..COUNT).filter_map(|i| t.colors()[i].map(|c| (i as u16, [c.r, c.g, c.b]))).collect();
         let alternate = mode.contains(TermMode::ALT_SCREEN).then(|| {
-            let s = Screen::take(t, usize::MAX);
+            let s = (Screen::take(t, usize::MAX), unstack(t));
             t.swap_alt();
             s
         });
+        let (alternate, on_alternate) = alternate.map_or((None, vec![]), |(s, k)| (Some(s), k));
         Snapshot {
             cols: t.columns(),
             rows: t.screen_lines(),
@@ -212,18 +231,20 @@ impl Snapshot {
             mode: mode.bits(),
             colors,
             cursor,
+            keyboard: [unstack(t), on_alternate],
         }
     }
 
     /// Fill in a new terminal of the same size.
     pub fn restore(&self, t: &mut Term) {
-        for s in [Some(&self.primary), self.alternate.as_ref()].into_iter().flatten() {
+        for (s, modes) in [Some(&self.primary), self.alternate.as_ref()].into_iter().zip(&self.keyboard) {
+            let Some(s) = s else { continue };
             if !std::ptr::eq(s, &self.primary) {
                 t.swap_alt();
             }
             s.restore(t);
-            if s.kitty != 0 {
-                feed(t, &format!("\x1b[>{}u", s.kitty));
+            for m in modes {
+                feed(t, &format!("\x1b[>{m}u"));
             }
         }
         let mode = TermMode::from_bits_truncate(self.mode);
@@ -239,6 +260,73 @@ impl Snapshot {
         }
         if let Some((shape, blinking)) = self.cursor {
             t.set_cursor_style(Some(CursorStyle { shape: SHAPES[(shape as usize).min(2)], blinking }));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{GridSize, Session};
+    use crate::settings::Settings;
+    use crate::ui_tests::BITS;
+
+    type Look = (Vec<Cell>, usize, Point, Cell, bool, TermMode);
+
+    fn look(s: &Session) -> Look {
+        let t = s.term.lock();
+        let g = t.grid();
+        let cells = (t.topmost_line().0..=t.bottommost_line().0).flat_map(|l| (0..t.columns()).map(move |c| g[Line(l)][Column(c)].clone()));
+        (cells.collect(), t.history_size(), g.cursor.point, g.cursor.template.clone(), g.cursor.input_needs_wrap, *t.mode())
+    }
+
+    #[track_caller]
+    fn same(a: &Session, b: &Session, what: &str) {
+        let (x, y) = (look(a), look(b));
+        assert_eq!((x.1, x.2, x.4, x.5), (y.1, y.2, y.4, y.5), "{what}");
+        assert_eq!(x.3, y.3, "{what}");
+        for (i, (p, q)) in x.0.iter().zip(&y.0).enumerate() {
+            let cols = a.size.cols;
+            assert_eq!(p, q, "line {}, column {} {what}", i as i32 / cols as i32 - x.1 as i32, i % cols);
+        }
+    }
+
+    #[test]
+    fn a_moved_screen_is_the_same_and_stays_so() {
+        let p = Settings::from_text("/x".into(), r#"{ "profiles": { "defaults": { "historySize": 40 } } }"#.into()).profiles[0].clone();
+        let size = GridSize { cols: 23, rows: 9 };
+        let new = || Session::blank(&p, " ", size, (8, 16), &Default::default()).0;
+        let mut seed: u64 = std::env::var("FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(9);
+        let mut rnd = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) % n as u64) as usize
+        };
+        for _ in 0..400 {
+            // Links without an id get a number, which differs between terminals
+            let mut some = || (0..rnd(80)).map(|_| BITS[rnd(BITS.len())]).collect::<String>().replace("]8;;h", "]8;id=x;h");
+            let (first, second) = (some(), some());
+            let (a, b, moved, reopened) = (new(), new(), new(), new());
+            a.print(&first);
+            b.print(&first);
+            // What is saved comes back as it was
+            let text = Text::take(&mut a.term.lock(), usize::MAX);
+            text.restore(&mut reopened.term.lock());
+            same(&a, &b, &format!("after saving {first:?}"));
+            if !a.term.lock().mode().contains(TermMode::ALT_SCREEN) {
+                let (x, y) = (look(&a), look(&reopened));
+                assert!(x.0 == y.0 && x.1 == y.1, "reopened after {first:?}");
+            }
+            let snap = Snapshot::take(&mut a.term.lock());
+            snap.restore(&mut moved.term.lock());
+            same(&b, &moved, &format!("after moving {first:?}"));
+            // Scrolling regions stay behind, so start without one. So do keyboard modes left on an
+            // alternate screen that isn't in use, which no program relies on.
+            let second = if snap.alternate.is_none() && first.contains("1049h") { second.replace("\x1b[?1049h", "") } else { second };
+            for s in [&b, &moved] {
+                s.print("\x1b[r");
+                s.print(&second);
+            }
+            same(&b, &moved, &format!("after moving {first:?} and then {second:?}"));
         }
     }
 }

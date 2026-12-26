@@ -271,16 +271,18 @@ impl Chord {
         let text = s.trim();
         // "ctrl++" means ctrl and the plus key
         let (body, plus) = match text.strip_suffix('+') {
-            Some(b) if b.is_empty() || b.ends_with('+') => (b.trim_end_matches('+'), true),
-            _ => (text, false),
+            Some("") => (None, true),
+            Some(b) if b.ends_with('+') => (b.strip_suffix('+'), true),
+            _ => (Some(text), false),
         };
-        for part in body.split('+').map(str::trim).filter(|p| !p.is_empty()) {
+        for part in body.into_iter().flat_map(|b| b.split('+')).map(str::trim) {
             match part.to_lowercase().as_str() {
                 "ctrl" => mods.ctrl = true,
                 "alt" => mods.alt = true,
                 "shift" => mods.shift = true,
                 "win" | "super" => mods.win = true,
-                _ if key.is_some() => return Err(format!("\"{s}\" names more than one key")),
+                "" => return Err(format!("\"{s}\" doesn't name a key")),
+                _ if key.is_some() || plus => return Err(format!("\"{s}\" names more than one key")),
                 k => key = Some(canonical_key(k)),
             }
         }
@@ -575,5 +577,18 @@ mod tests {
         assert!(s.actions.commands.len() > 80);
         assert!(s.actions.commands.iter().all(|c| !c.name.is_empty()));
         assert_eq!(s.actions.chord_text(&Action::simple("find")), "Ctrl+Shift+F");
+    }
+
+    #[test]
+    fn default_chords_survive_a_round_trip() {
+        let s = crate::settings::Settings::from_text("/x".into(), "{}".into());
+        for (c, _) in &s.actions.bindings {
+            assert_eq!(&Chord::parse(&c.to_setting()).unwrap(), c);
+        }
+        for bad in ["ctrl+a+", "a++", "ctrl+a+b", "ctrl+", "", "ctrl+f25", "ctrl+f0"] {
+            assert!(Chord::parse(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(Chord::parse("ctrl++").unwrap().key, "plus");
+        assert_eq!(Chord::parse("+").unwrap().key, "plus");
     }
 }

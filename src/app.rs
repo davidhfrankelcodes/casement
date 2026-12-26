@@ -45,7 +45,7 @@ pub struct Tab {
     pub zoomed: bool,
     pub broadcast: bool,
     used: u64,
-    bell: bool,
+    pub bell: bool,
 }
 
 impl Tab {
@@ -54,6 +54,19 @@ impl Tab {
     }
     pub fn pane(&mut self) -> Option<&mut Pane> {
         self.panes.get_mut(&self.focus)
+    }
+    /// The pane that a `moveFocus` or `swapPane` direction leads to.
+    fn toward(&self, direction: &str) -> Option<PaneId> {
+        let root = self.root.as_ref()?;
+        let leaves = root.leaves();
+        let (n, at) = (leaves.len(), leaves.iter().position(|l| *l == self.focus)?);
+        match direction {
+            "previous" => self.history.last().copied(),
+            "nextInOrder" => Some(leaves[(at + 1) % n]),
+            "previousInOrder" => Some(leaves[(at + n - 1) % n]),
+            "first" => Some(leaves[0]),
+            d => root.neighbor(self.focus, Dir::parse(d)?),
+        }
     }
     fn color(&self) -> Option<Color> {
         self.color.or_else(|| self.panes.get(&self.focus)?.profile.tab_color)
@@ -342,6 +355,24 @@ impl App {
         self.tab()?.pane()
     }
 
+    /// Whether tabs and panes agree with each other.
+    #[cfg(test)]
+    pub fn check(&self) -> Result<(), String> {
+        if self.active >= self.tabs.len().max(1) {
+            return Err(format!("tab {} of {} is active", self.active, self.tabs.len()));
+        }
+        for t in self.tabs.iter().filter(|t| t.root.is_some()) {
+            let mut leaves = t.root.as_ref().unwrap().leaves();
+            leaves.sort();
+            let known = |id: &PaneId| t.panes.contains_key(id);
+            if !leaves.iter().eq(t.panes.keys()) || !known(&t.focus) || !t.history.iter().all(known) || (t.zoomed && t.panes.len() < 2) {
+                let panes: Vec<_> = t.panes.keys().collect();
+                return Err(format!("layout {leaves:?}, panes {panes:?}, focus {}, history {:?}, zoomed {}", t.focus, t.history, t.zoomed));
+            }
+        }
+        Ok(())
+    }
+
     // ---- Tabs and panes ----
 
     fn spawn_pane(&mut self, ctx: &egui::Context, profile: Profile, cwd: Option<&str>, saved: Option<Saved>) -> Pane {
@@ -381,7 +412,7 @@ impl App {
             _ => self.tabs.len(),
         };
         self.tabs.insert(at, tab);
-        if !background {
+        if !background || self.tabs.len() == 1 {
             self.active = at;
         } else if at <= self.active {
             self.active += 1;
@@ -422,7 +453,11 @@ impl App {
         let duplicate = a.str("splitMode") == Some("duplicate");
         let Some(tab) = self.tab() else { return };
         let Some(pane) = tab.pane() else { return };
-        let (target, rect, current, cwd) = (pane.id, pane.rect, pane.profile.clone(), pane.session.cwd());
+        let (target, current, cwd) = (pane.id, pane.profile.clone(), pane.session.cwd());
+        // Not the pane's own idea of where it is, which it only has once it has been drawn
+        let area = self.area;
+        let rects = self.tab().and_then(|t| t.root.as_ref()).map_or(vec![], |r| r.rects(area));
+        let rect = rects.iter().find(|r| r.0 == target).map_or(area, |r| r.1);
         let dir = match a.str("split").unwrap_or("auto") {
             "vertical" => Dir::Right,
             "horizontal" => Dir::Down,
@@ -897,6 +932,9 @@ impl App {
             "closeTab" => self.close_tab(index("index").unwrap_or(self.active)),
             "closeOtherTabs" => {
                 let keep = index("index").unwrap_or(self.active);
+                if keep >= n {
+                    return false;
+                }
                 for i in (0..n).rev().filter(|i| *i != keep) {
                     self.close_tab(i);
                 }
@@ -966,13 +1004,9 @@ impl App {
             }
             "swapPane" => {
                 let Some(t) = self.tab() else { return false };
-                let (f, Some(r)) = (t.focus, t.root.as_mut()) else { return false };
-                let other = match dir {
-                    Some(d) => r.neighbor(f, d),
-                    None => t.history.last().copied(),
-                };
-                let Some(o) = other else { return false };
-                r.swap(f, o);
+                let Some(o) = t.toward(a.str("direction").unwrap_or("previous")) else { return false };
+                let f = t.focus;
+                t.root.as_mut().unwrap().swap(f, o);
             }
             "resizePane" => {
                 let Some(t) = self.tab() else { return false };
@@ -1055,6 +1089,7 @@ impl App {
                     }
                 }
             }
+            "wt" if let Some(args) = cli::for_window(a.str("commandline").unwrap_or("")) => self.start(&args, &[]),
             "wt" => match cli::parse_line(a.str("commandline").unwrap_or("")) {
                 Ok(list) => list.iter().for_each(|a| {
                     self.run(ctx, a);
@@ -1180,22 +1215,11 @@ impl App {
 
     fn move_focus(&mut self, d: &str) -> bool {
         let Some(t) = self.tab() else { return false };
-        let Some(r) = &t.root else { return false };
-        let leaves = r.leaves();
-        let at = leaves.iter().position(|l| *l == t.focus).unwrap_or(0);
-        let n = leaves.len();
-        let to = match d {
-            "previous" => t.history.last().copied(),
-            "nextInOrder" => Some(leaves[(at + 1) % n]),
-            "previousInOrder" => Some(leaves[(at + n - 1) % n]),
-            "first" => Some(leaves[0]),
-            _ => Dir::parse(d).and_then(|d| r.neighbor(t.focus, d)),
-        };
         // With one pane there is nothing to move to, so alt+arrows keep working in the shell
-        if n < 2 {
+        if t.panes.len() < 2 {
             return false;
         }
-        if let Some(i) = to {
+        if let Some(i) = t.toward(d) {
             self.focus_pane(i);
         }
         true
@@ -1250,10 +1274,15 @@ impl App {
     }
 
     fn start_window(&mut self, env: &[(&str, String)]) {
+        self.start(&["-w".into(), "new".into()], env);
+    }
+
+    /// Run another Casement.
+    fn start(&mut self, args: &[String], env: &[(&str, String)]) {
         if cfg!(test) {
             return;
         }
-        let start = |exe| std::process::Command::new(exe).args(["-w", "new"]).envs(env.iter().map(|(k, v)| (k, v))).spawn();
+        let start = |exe| std::process::Command::new(exe).args(args).envs(env.iter().map(|(k, v)| (k, v))).spawn();
         match std::env::current_exe().and_then(start) {
             Ok(mut child) => {
                 std::thread::spawn(move || child.wait());

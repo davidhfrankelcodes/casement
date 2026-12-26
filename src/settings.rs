@@ -19,7 +19,7 @@ pub struct Color(pub u8, pub u8, pub u8, pub u8);
 impl Color {
     pub fn parse(s: &str) -> Option<Self> {
         let h = s.trim().strip_prefix('#')?;
-        if !h.is_ascii() {
+        if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
         let long: String = if h.len() == 3 { h.chars().flat_map(|c| [c, c]).collect() } else { h.into() };
@@ -225,7 +225,7 @@ impl Profile {
     pub fn padding_ltrb(&self) -> [f32; 4] {
         let v: Vec<f32> = match &self.padding {
             Value::Number(n) => vec![n.as_f64().unwrap_or(8.0) as f32],
-            Value::String(s) => s.split(',').filter_map(|p| p.trim().parse().ok()).collect(),
+            Value::String(s) => s.split(',').filter_map(|p| p.trim().parse().ok()).filter(|x: &f32| x.is_finite()).collect(),
             _ => vec![],
         };
         let p = match v[..] {
@@ -372,25 +372,30 @@ fn lenient<T: DeserializeOwned + Default>(v: Value, what: &str, warnings: &mut V
         return t;
     }
     let Value::Object(mut map) = v else { return T::default() };
-    let keys: Vec<String> = map.keys().cloned().collect();
-    for k in keys {
-        let probe = json!({ k.clone(): map[&k].clone() });
-        if let Err(e) = serde_json::from_value::<T>(probe) {
-            warnings.push(format!("{what}: ignoring \"{k}\": {e}"));
-            map.remove(&k);
-        }
-    }
+    drop_bad::<T>(&mut map, what, "", warnings);
     serde_json::from_value(Value::Object(map)).unwrap_or_default()
+}
+
+fn drop_bad<T: DeserializeOwned>(map: &mut Map<String, Value>, what: &str, within: &str, warnings: &mut Vec<String>) {
+    map.retain(|k, v| {
+        let r = serde_json::from_value::<T>(json!({ k.clone(): v.clone() }));
+        r.inspect_err(|e| warnings.push(format!("{what}: ignoring \"{within}{k}\": {e}"))).is_ok()
+    });
 }
 
 fn resolve_profile(raw: Value, warnings: &mut Vec<String>) -> Profile {
     let name = raw.get("name").and_then(Value::as_str).unwrap_or("profile").to_string();
+    let what = format!("Profile \"{name}\"");
     // Explicit null means "unset", as in Windows Terminal.
     let mut clean = raw.clone();
     if let Some(o) = clean.as_object_mut() {
         o.retain(|_, v| !v.is_null());
+        if let Some(Value::Object(font)) = o.get_mut("font") {
+            font.retain(|_, v| !v.is_null());
+            drop_bad::<Font>(font, &what, "font.", warnings);
+        }
     }
-    let mut p: Profile = lenient(clean, &format!("Profile \"{name}\""), warnings);
+    let mut p: Profile = lenient(clean, &what, warnings);
     p.raw = raw;
     p.opacity = p.opacity.clamp(0.0, 100.0);
     p.font.size = p.font.size.clamp(1.0, 128.0);
@@ -953,5 +958,94 @@ mod tests {
         let s = load(r#"{"profiles":{"list":[{"name":"a","padding":"1, 2"},{"name":"b","padding":5}]}}"#);
         assert_eq!(s.profiles[0].padding_ltrb(), [1.0, 2.0, 1.0, 2.0]);
         assert_eq!(s.profiles[1].padding_ltrb(), [5.0; 4]);
+    }
+
+    #[test]
+    fn strange_colors_are_refused() {
+        for bad in ["", "#", "#12", "#ééé", "#12é45", "é", "#gggggg", "#+12345", "#1234567890"] {
+            assert!(Color::parse(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn one_bad_font_setting_leaves_the_others() {
+        for bad in [json!(null), json!(["x"])] {
+            let t = json!({ "profiles": { "list": [{ "name": "A", "font": { "face": bad, "size": 20 } }] } }).to_string();
+            let s = Settings::from_text("/x".into(), t);
+            assert_eq!(s.profiles[0].font.size, 20.0, "face: {bad}, {:?}", s.warnings);
+            assert_eq!(s.warnings.is_empty(), bad.is_null(), "{:?}", s.warnings);
+        }
+    }
+
+    #[test]
+    fn padding_is_always_a_number() {
+        for bad in ["nan", "inf, 1", "-5"] {
+            let t = json!({ "profiles": { "list": [{ "name": "A", "padding": bad }] } }).to_string();
+            let p = Settings::from_text("/x".into(), t).profiles[0].padding_ltrb();
+            assert!(p.iter().all(|x| (0.0..=400.0).contains(x)), "{bad}: {p:?}");
+        }
+    }
+
+    /// Changes a random part of `v`.
+    fn mutate(v: &mut Value, next: &mut impl FnMut(usize) -> usize) {
+        let fresh =
+            |n: usize| [json!(1), json!("a \"b\" // c"), json!(null), json!([1, { "k": 2 }]), json!({ "n": [] }), json!(-0.5)][n].clone();
+        match v {
+            Value::Object(o) if !o.is_empty() && next(4) > 0 => {
+                let k = o.keys().nth(next(o.len())).unwrap().clone();
+                match next(5) {
+                    0 => drop(o.remove(&k)),
+                    1 => drop(o.insert(format!("new{}", next(9)), fresh(next(6)))),
+                    _ => mutate(&mut o[&k], next),
+                }
+            }
+            Value::Array(a) if !a.is_empty() && next(4) > 0 => {
+                let i = next(a.len());
+                match next(5) {
+                    0 => drop(a.remove(i)),
+                    1 => a.insert(i, fresh(next(6))),
+                    2 => a.swap(0, i),
+                    _ => mutate(&mut a[i], next),
+                }
+            }
+            v => *v = fresh(next(6)),
+        }
+    }
+
+    #[test]
+    fn saving_any_change_keeps_the_comments() {
+        let text = r#"// top
+{
+  "a": 1, // one
+  /* two */ "list": [
+    { "name": "x", "v": [1, 2, 3,], }, // first
+    // second
+    { "name": "y" },
+    3
+  ],
+  "o": { "p": { "q": "r" }, "s": [] },
+  // last
+}
+// end
+"#;
+        let mut seed = 7u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        for _ in 0..3000 {
+            let (mut t, mut v) = (text.to_string(), parse_jsonc(text).unwrap());
+            for _ in 0..1 + next(4) {
+                let mut new = v.clone();
+                mutate(&mut new, &mut next);
+                if !new.is_object() {
+                    continue;
+                }
+                let out = patch_text(&t, &v, &new).unwrap();
+                assert_eq!(parse_jsonc(&out).unwrap(), new);
+                assert!(out.contains("// top") && out.contains("// end"), "lost comments going from\n{t}\nto {new}:\n{out}");
+                (t, v) = (out, new);
+            }
+        }
     }
 }

@@ -137,6 +137,78 @@ impl Ui {
 
 const COLORS: &str = r"printf '\033[1;31mred\033[m \033[32mgreen\033[m \033[7minverse\033[m \033[4munder\033[m \033[4:3mcurl\033[m \033[3mitalic\033[m \033[9mstrike\033[m \033[48;5;25m 256 \033[m \033[38;2;255;120;0mtruecolor\033[m\n┌──┬──╖ ╔══╦══╗ ╭──╮ ▁▂▃▄▅▆▇█ ░▒▓ 日本語 🦀 é -> != === \n│  │  ║ ║  ║  ║ │  │\n├──┼──╢ ╠══╬══╣ ╰──╯ ┏━┓ ┄┄ ╱╲╳\n╘══╧══╝ ╚══╩══╝\n'";
 
+/// Pieces of output to make a mess with.
+pub const BITS: &[&str] = &[
+    "hello world ",
+    "\r\n",
+    "\n",
+    "\t",
+    "\u{8}",
+    "日本語",
+    "🦀",
+    "e\u{301}",
+    "https://a.b/c?d=(e) ",
+    "┌─╖█▒",
+    "\x1b[2J",
+    "\x1b[3J",
+    "\x1b[H",
+    "\x1b[?1049h",
+    "\x1b[?1049l",
+    "\x1bc",
+    "\x1b[5;10r",
+    "\x1b[r",
+    "\x1b[99;99H",
+    "\x1b[7m",
+    "\x1b[4:3;58:5:9m",
+    "\x1b[m",
+    "\x1b[9A",
+    "\x1b[20L",
+    "\x1b[20M",
+    "\x1b[9P",
+    "\x1b[9@",
+    "\x1b[9X",
+    "\x1b[?6h",
+    "\x1b[?7l",
+    "\x1b[?7h",
+    "\x1b[?2026h",
+    "\x1b[?2026l",
+    "\x1b]133;A\x07",
+    "\x1b]133;B\x07",
+    "\x1b]133;C\x07",
+    "\x1b]133;D;1\x07",
+    "\x1b]7;file://h/%zz%\x07",
+    "\x1b]9;4;3;200\x07",
+    "\x1b]9;4\x07",
+    "\x1b]9;9;\x07",
+    "\x1b]8;;http://x\x07",
+    "\x1b]8;;\x07",
+    "\x1b]4;1;?\x07",
+    "\x1b]11;#fff\x07",
+    "\x1b]2;title\n\x07",
+    "\x1b]52;c;aGk=\x07",
+    "\x1bP",
+    "\x1b\\",
+    "\x1b",
+    "\x1b]",
+    "\x07",
+    "\x1b(0",
+    "\x1b(B",
+    "\x1b[?1003h",
+    "\x1b[?1006h",
+    "\x1b[>31u",
+    "\x1b[<u",
+    "\x1b[?1004h",
+    "\x1bM",
+    "\x1b[3S",
+    "\x1b[3T",
+    "\x1b[4h",
+    "\x1b[4l",
+    "\x1b[8m",
+    "\x1b[1000b",
+    "\x1b[6 q",
+    "\x1b[14t",
+];
+
 #[test]
 fn shell_round_trip() {
     let mut u = start(json!({}));
@@ -800,6 +872,165 @@ fn a_huge_icon_does_not_hold_up_the_menu() {
 }
 
 #[test]
+fn two_panes_opened_at_once_split_the_longer_side() {
+    let mut u = start(json!({}));
+    let ctx = u.h.ctx.clone();
+    // Without a frame in between, as from a command line
+    u.app().run(&ctx, &Action::simple("newTab"));
+    u.app().run(&ctx, &Action::simple("splitPane"));
+    u.steps(4);
+    let r: Vec<_> = u.app().tab().unwrap().panes.values().map(|p| p.rect).collect();
+    assert!((r[0].min.y - r[1].min.y).abs() < 1.0, "stacked: {r:?}");
+}
+
+#[test]
+fn the_first_tab_is_shown_even_when_opened_in_the_background() {
+    let mut u = start(json!({}));
+    u.app().tabs.clear();
+    u.app().active = 0;
+    u.run("newTab", json!({ "background": true }));
+    assert!(u.app().tab().is_some());
+}
+
+#[test]
+fn closing_the_other_tabs_needs_a_tab_to_keep() {
+    let mut u = start(json!({}));
+    u.run("newTab", json!({}));
+    u.run("closeOtherTabs", json!({ "index": 9 }));
+    assert_eq!(u.app().tabs.len(), 2);
+}
+
+#[test]
+fn panes_swap_in_order() {
+    let mut u = start(json!({ "defaultProfile": "{2}" }));
+    u.run("splitPane", json!({ "split": "right" }));
+    u.run("splitPane", json!({ "split": "right" }));
+    let leaves = |u: &mut Ui| u.app().tab().unwrap().root.as_ref().unwrap().leaves();
+    let [a, b, c] = leaves(&mut u)[..] else { panic!() };
+    u.run("swapPane", json!({ "direction": "nextInOrder" }));
+    assert_eq!(leaves(&mut u), [c, b, a]);
+    u.run("swapPane", json!({ "direction": "previousInOrder" }));
+    assert_eq!(leaves(&mut u), [a, b, c]);
+    u.run("moveFocus", json!({ "direction": "previousInOrder" }));
+    u.run("swapPane", json!({ "direction": "first" }));
+    assert_eq!(leaves(&mut u), [b, a, c]);
+}
+
+#[test]
+fn a_bell_is_forgotten_once_its_tab_is_seen() {
+    let mut u = start(json!({ "defaultProfile": "{2}" }));
+    u.run("newTab", json!({}));
+    u.app().tabs[0].bell = true;
+    u.run("closeTab", json!({}));
+    assert!(!u.app().tabs[0].bell);
+}
+
+#[test]
+fn restarting_in_mark_mode_starts_clean() {
+    let mut u = start(json!({}));
+    u.type_line("seq 1 500");
+    u.see("500");
+    u.run("markMode", json!({}));
+    for _ in 0..12 {
+        u.press("pgup");
+    }
+    u.run("restartConnection", json!({}));
+    u.press("up");
+    u.press("shift+left");
+    u.run("switchSelectionEndpoint", json!({}));
+    u.run("copy", json!({}));
+    u.run("clearBuffer", json!({}));
+    u.type_line("echo al''ive");
+    u.see("alive");
+}
+
+#[test]
+fn a_folder_on_another_machine_is_not_ours() {
+    let mut u = start(json!({}));
+    u.type_line(r"cd /usr; printf '\e]7;file://%s/tmp\a' some-other-machine; echo do''ne");
+    u.see("done");
+    assert_eq!(u.app().pane().unwrap().session.cwd().as_deref(), Some("/usr"));
+    u.type_line(r"printf '\e]7;file://%s/tmp\a' $HOSTNAME; echo ag''ain");
+    u.see("again");
+    assert_eq!(u.app().pane().unwrap().session.cwd().as_deref(), Some("/tmp"));
+}
+
+#[test]
+fn any_text_can_be_searched_for() {
+    for c in (' '..='~').chain("é漢🐚".chars()) {
+        let re = crate::pane::escape_regex(&c.to_string());
+        assert!(alacritty_terminal::term::search::RegexSearch::new(&format!("(?i){re}")).is_ok(), "{c:?}");
+    }
+}
+
+#[test]
+fn tabs_and_panes_stay_consistent() {
+    let mut u = start(json!({ "defaultProfile": "{2}", "newTabPosition": "afterCurrentTab" }));
+    let ctx = u.h.ctx.clone();
+    let mut seed: u64 = std::env::var("FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(5);
+    let mut rnd = move |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((seed >> 33) % n as u64) as usize
+    };
+    let dirs = ["left", "right", "up", "down", "previous", "nextInOrder", "previousInOrder", "first", "nonsense"];
+    let mut done = vec![];
+    for _ in 0..600 {
+        let (d, i) = (dirs[rnd(dirs.len())], [0.0, 1.0, 2.0, 7.0, -1.0, 4294967295.0][rnd(6)]);
+        let (name, args) = match rnd(24) {
+            0..=1 => ("newTab", json!({ "background": rnd(2) == 0 })),
+            2..=5 => ("splitPane", json!({ "split": d, "size": ([0.0, 0.3, 1.0, 9.0][rnd(4)]) })),
+            6 => ("closeTab", if rnd(2) == 0 { json!({}) } else { json!({ "index": i }) }),
+            7..=8 => ("closePane", json!({})),
+            9 => ("closeOtherPanes", json!({})),
+            10 if rnd(4) == 0 => ("closeOtherTabs", json!({ "index": i })),
+            10 => ("closeTabsAfter", json!({ "index": i })),
+            11..=12 => ("movePane", json!({ "index": i })),
+            13 => ("swapPane", json!({ "direction": d })),
+            14..=15 => ("moveFocus", json!({ "direction": d })),
+            16 => ("togglePaneZoom", json!({})),
+            17 => ("moveTab", json!({ "direction": (["forward", "backward"][rnd(2)]) })),
+            18 => ("switchToTab", json!({ "index": i })),
+            19 => (["nextTab", "prevTab"][rnd(2)], json!({ "tabSwitcherMode": (["mru", "inOrder"][rnd(2)]) })),
+            20 => ("restoreLastClosed", json!({})),
+            21 => ("duplicateTab", json!({})),
+            22 => ("openSettings", json!({ "target": "settingsUI" })),
+            _ => ("resizePane", json!({ "direction": d })),
+        };
+        if u.app().tabs.len() > 6 {
+            u.app().close_tab(rnd(6));
+        } else if u.app().tab().is_some_and(|t| t.panes.len() > 6) {
+            u.app().run(&ctx, &Action::simple("closeOtherPanes"));
+        }
+        done.push(format!("{name} {args}"));
+        u.app().run(&ctx, &Action::new(name, args));
+        let r = u.app().check();
+        assert!(r.is_ok(), "{r:?} after {:#?}", &done[done.len().saturating_sub(8)..]);
+        // What gets saved describes what comes back
+        if rnd(40) == 0 {
+            let before = u.app().layout();
+            u.app().tabs.clear();
+            u.app().restore_layout(&ctx, &before, vec![]);
+            let (r, after) = (u.app().check(), u.app().layout());
+            assert!(r.is_ok(), "{r:?} after restoring {before}");
+            assert_eq!(shape(&after), shape(&before));
+        }
+        if rnd(10) == 0 {
+            u.steps(1);
+            assert!(u.app().check().is_ok(), "after drawing");
+        }
+    }
+}
+
+/// A saved layout without the folders, which programs may still be on their way to.
+fn shape(v: &Value) -> Value {
+    match v {
+        Value::Object(o) => o.iter().filter(|(k, _)| *k != "startingDirectory").map(|(k, v)| (k.clone(), shape(v))).collect(),
+        Value::Array(a) => a.iter().map(shape).collect(),
+        v => v.clone(),
+    }
+}
+
+#[test]
 #[ignore = "takes as long as FUZZ_SECS says"]
 fn random_input_never_panics() {
     let secs: u64 = std::env::var("FUZZ_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(20);
@@ -809,76 +1040,6 @@ fn random_input_never_panics() {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         ((seed >> 33) % n as u64) as usize
     };
-    const BITS: &[&str] = &[
-        "hello world ",
-        "\r\n",
-        "\n",
-        "\t",
-        "\u{8}",
-        "日本語",
-        "🦀",
-        "e\u{301}",
-        "https://a.b/c?d=(e) ",
-        "┌─╖█▒",
-        "\x1b[2J",
-        "\x1b[3J",
-        "\x1b[H",
-        "\x1b[?1049h",
-        "\x1b[?1049l",
-        "\x1bc",
-        "\x1b[5;10r",
-        "\x1b[r",
-        "\x1b[99;99H",
-        "\x1b[7m",
-        "\x1b[4:3;58:5:9m",
-        "\x1b[m",
-        "\x1b[9A",
-        "\x1b[20L",
-        "\x1b[20M",
-        "\x1b[9P",
-        "\x1b[9@",
-        "\x1b[9X",
-        "\x1b[?6h",
-        "\x1b[?7l",
-        "\x1b[?7h",
-        "\x1b[?2026h",
-        "\x1b[?2026l",
-        "\x1b]133;A\x07",
-        "\x1b]133;B\x07",
-        "\x1b]133;C\x07",
-        "\x1b]133;D;1\x07",
-        "\x1b]7;file://h/%zz%\x07",
-        "\x1b]9;4;3;200\x07",
-        "\x1b]9;4\x07",
-        "\x1b]9;9;\x07",
-        "\x1b]8;;http://x\x07",
-        "\x1b]8;;\x07",
-        "\x1b]4;1;?\x07",
-        "\x1b]11;#fff\x07",
-        "\x1b]2;title\n\x07",
-        "\x1b]52;c;aGk=\x07",
-        "\x1bP",
-        "\x1b\\",
-        "\x1b",
-        "\x1b]",
-        "\x07",
-        "\x1b(0",
-        "\x1b(B",
-        "\x1b[?1003h",
-        "\x1b[?1006h",
-        "\x1b[>31u",
-        "\x1b[<u",
-        "\x1b[?1004h",
-        "\x1bM",
-        "\x1b[3S",
-        "\x1b[3T",
-        "\x1b[4h",
-        "\x1b[4l",
-        "\x1b[8m",
-        "\x1b[1000b",
-        "\x1b[6 q",
-        "\x1b[14t",
-    ];
     const ACTIONS: &[(&str, &str)] = &[
         ("splitPane", "{}"),
         ("closePane", "{}"),
