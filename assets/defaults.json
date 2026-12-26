@@ -1,5 +1,7 @@
 // Sashlight's built-in defaults. This file is compiled into the program and is READ-ONLY:
 // put your changes in settings.json, which is layered on top of this one.
+// Parts come from Windows Terminal's defaults.json, Copyright (c) Microsoft Corporation, MIT license
+// (licenses/windows-terminal.txt).
 {
     "defaultProfile": "",
     "launchMode": "default",

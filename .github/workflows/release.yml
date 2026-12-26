@@ -52,6 +52,7 @@ jobs:
           PREFIX="$PWD/$name" ./install.sh
           "$name/bin/sashlight" --version
           install -Dm644 -t "$name/share/doc/sashlight" README.md LICENSE
+          python3 licenses/collect.py > "$name/share/doc/sashlight/THIRD-PARTY-LICENSES.txt"
           tar czf "$name.tar.gz" --owner=0 --group=0 "$name"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
