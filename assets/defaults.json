@@ -198,6 +198,11 @@
         { "command": { "action": "selectCommand", "direction": "prev" }, "id": "Terminal.SelectPreviousCommand" },
         { "command": { "action": "selectOutput", "direction": "prev" }, "id": "Terminal.SelectPreviousOutput" },
 
+        // Snippets
+        { "command": { "action": "splitPane", "type": "snippets" }, "id": "Terminal.OpenSnippetsPane" },
+        { "command": { "action": "showSuggestions", "source": "tasks" }, "id": "Terminal.RunSnippet", "name": "Run snippet..." },
+        { "command": "saveSnippet", "id": "Terminal.SaveSnippet" },
+
         // Visual adjustments
         { "command": { "action": "adjustFontSize", "delta": 1 }, "id": "Terminal.IncreaseFontSize" },
         { "command": { "action": "adjustFontSize", "delta": -1 }, "id": "Terminal.DecreaseFontSize" },

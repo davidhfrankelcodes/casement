@@ -32,6 +32,9 @@ Commands:
   move-pane, mp            -t <tab index>
   swap-pane                left|right|up|down
   focus-pane, fp           -t <pane number>
+  x-save                   Save a command line as a snippet
+      -n, --name <name>
+      -k, --keychord <keys>  Such as ctrl+alt+s
 
 Options for new-tab and split-pane:
   -p, --profile <name|guid>
@@ -186,6 +189,7 @@ fn subcommand<'a>(it: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>, c
         "swap-pane" => "swapPane",
         "move-pane" | "mp" => "movePane",
         "focus-pane" | "fp" => "focusPane",
+        "x-save" => "saveSnippet",
         _ => "",
     };
     if !name.is_empty() {
@@ -216,6 +220,23 @@ fn subcommand<'a>(it: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>, c
             }
             let i: u32 = need("-t", it.next())?.parse().map_err(|_| "-t takes a number")?;
             Ok(Action::new(name, json!({ if name == "movePane" { "index" } else { "id" }: i })))
+        }
+        "saveSnippet" => {
+            while let Some(a) = it.next_if(|a| a.starts_with('-') && *a != "--") {
+                match a {
+                    "-n" | "--name" => o.insert("name".into(), need(a, it.next())?.into()),
+                    "-k" | "--keychord" => {
+                        let k = need(a, it.next())?;
+                        crate::actions::Chord::parse(&k)?;
+                        o.insert("keyChord".into(), k.into())
+                    }
+                    _ => return Err(format!("unknown option \"{a}\" (see --help)")),
+                };
+            }
+            it.next_if(|a| *a == "--");
+            let c = join(it.map(String::from).collect()).ok_or("x-save needs a command line to save")?;
+            o.insert("commandline".into(), c.into());
+            Ok(Action { name: name.into(), args: o })
         }
         _ => {
             let split = name == "splitPane";
@@ -255,9 +276,7 @@ fn subcommand<'a>(it: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>, c
                     }
                 }
             }
-            if !rest.is_empty() {
-                // One argument is a command line already; several are words to keep apart.
-                let c = if rest.len() == 1 { rest.remove(0) } else { rest.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ") };
+            if let Some(c) = join(rest) {
                 o.insert("commandline".into(), c.into());
             }
             if let Some(c) = cwd
@@ -268,6 +287,15 @@ fn subcommand<'a>(it: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>, c
             }
             Ok(Action { name: if split { "splitPane" } else { "newTab" }.into(), args: o })
         }
+    }
+}
+
+/// One argument is a command line already; several are words to keep apart.
+fn join(mut words: Vec<String>) -> Option<String> {
+    match words.len() {
+        0 => None,
+        1 => words.pop(),
+        _ => Some(words.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ")),
     }
 }
 
@@ -347,6 +375,20 @@ mod tests {
         let nasty = ["it's", "a b", "", "$x;"];
         let line = nasty.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ");
         assert_eq!(split_words(&line).unwrap(), nasty);
+    }
+
+    #[test]
+    fn saving_snippets() {
+        let save = |s: &str| run(s).actions.remove(0);
+        assert_eq!(
+            save("x-save -n Hi -k ctrl+alt+h -- ls -la 'a b'"),
+            Action::new("saveSnippet", json!({ "name": "Hi", "keyChord": "ctrl+alt+h", "commandline": "ls -la 'a b'" }))
+        );
+        assert_eq!(save("x-save \"ls | wc -l\"").str("commandline"), Some("ls | wc -l"));
+        assert_eq!(save("x-save -- -x").str("commandline"), Some("-x"));
+        for bad in ["x-save", "x-save -n", "x-save -k ctrl+nope ls", "x-save --what ls", "x-save -n a"] {
+            assert!(parse(&split_words(bad).unwrap(), None).is_err(), "{bad}");
+        }
     }
 
     #[test]

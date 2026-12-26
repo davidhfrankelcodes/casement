@@ -12,6 +12,7 @@ use crate::settings::{
     WindowButtons, profile_for_args,
 };
 use crate::settings_ui::SettingsUi;
+use crate::snippets::{self, Outcome, SnippetsPane};
 use crate::text::Engine;
 use crate::transfer::{self, Package};
 use crate::tree::{Dir, GAP, Node, PaneId};
@@ -125,6 +126,7 @@ enum Dialog {
     CloseWindow,
     About,
     RenameWindow(String),
+    SaveSnippet { name: String, input: String, run: bool },
     Warnings(Vec<String>),
     Export(String),
 }
@@ -141,6 +143,7 @@ pub struct App {
     clock: u64,
     closed: Vec<Value>,
     pub palette: Option<Palette>,
+    pub snippets: Option<SnippetsPane>,
     dialog: Option<Dialog>,
     rename: Option<(u64, String, bool)>,
     color_picker: Option<u64>,
@@ -238,6 +241,7 @@ impl App {
             clock: 0,
             closed: vec![],
             palette: None,
+            snippets: None,
             dialog: None,
             rename: None,
             color_picker: None,
@@ -698,7 +702,7 @@ impl App {
     }
 
     pub fn layout(&self) -> Value {
-        json!({ "active": self.active, "tabs": self.tabs.iter().map(Self::describe_tab).collect::<Vec<_>>() })
+        json!({ "active": self.active, "snippets": self.snippets.is_some(), "tabs": self.tabs.iter().map(Self::describe_tab).collect::<Vec<_>>() })
     }
 
     /// Every pane, in the order `layout` has them.
@@ -721,6 +725,7 @@ impl App {
                 self.open_tab(ctx, t, &mut starts);
             }
         }
+        self.snippets = (v["snippets"] == true).then(|| SnippetsPane::new(false));
         self.switch_to(v["active"].as_u64().unwrap_or(0) as usize);
     }
 
@@ -913,6 +918,7 @@ impl App {
         let n = self.tabs.len();
         let index = |k: &str| a.f64(k).map(|i| if i > LAST { n.saturating_sub(1) } else { i as usize });
         match a.name.as_str() {
+            "newTab" | "splitPane" if a.str("type") == Some("snippets") => self.toggle_snippets(ctx),
             "newTab" => self.new_tab(ctx, a),
             "splitPane" => {
                 if self.tab().is_none_or(|t| t.root.is_none()) {
@@ -1105,6 +1111,31 @@ impl App {
                 let b = a.str("input").unwrap_or("").as_bytes().to_vec();
                 self.each_target(|p| p.send(b.clone()));
             }
+            "showSuggestions" => {
+                let source = a.args.get("source").cloned().unwrap_or("all".into());
+                let wants = |s: &str| source == s || source.as_array().is_some_and(|l| l.iter().any(|v| v == s));
+                if !wants("tasks") && !wants("all") {
+                    self.toast("Only snippets (\"tasks\") can be suggested so far");
+                    return true;
+                }
+                let cwd = self.pane().and_then(|p| p.session.cwd());
+                let list = snippets::commands(&self.settings, cwd.as_deref());
+                if list.is_empty() {
+                    self.toast("There are no snippets yet");
+                } else {
+                    self.palette = Some(Palette::menu("Snippets", list));
+                }
+            }
+            "saveSnippet" => {
+                let name = a.str("name").unwrap_or("").to_string();
+                match a.str("commandline") {
+                    Some(c) => self.save_snippet(ctx, &name, c, a.str("keyChord")),
+                    None => {
+                        let input = self.pane().and_then(|p| p.selected_text()).unwrap_or_default();
+                        self.dialog = Some(Dialog::SaveSnippet { name, input: input.trim_end().into(), run: true });
+                    }
+                }
+            }
             "exportBuffer" => {
                 let Some(text) = self.pane().map(|p| p.session.text()) else { return false };
                 match a.str("path") {
@@ -1142,6 +1173,57 @@ impl App {
             _ => return self.run_in_pane(ctx, a),
         }
         true
+    }
+
+    fn save_snippet(&mut self, ctx: &egui::Context, name: &str, input: &str, keys: Option<&str>) {
+        let mut s = self.settings.clone();
+        match s.add_snippet(name, input, keys) {
+            Ok(()) => {
+                self.apply_settings(ctx, s);
+                self.toast("Snippet saved");
+            }
+            Err(e) => {
+                self.settings_changed.store(true, Relaxed);
+                self.toast(e);
+            }
+        }
+    }
+
+    /// Open the snippets pane, go to it, or close it if that is where we are.
+    fn toggle_snippets(&mut self, ctx: &egui::Context) {
+        match &mut self.snippets {
+            Some(_) if SnippetsPane::has_focus(ctx) => self.close_snippets(ctx),
+            Some(p) => p.focus(),
+            None => self.snippets = Some(SnippetsPane::new(true)),
+        }
+        ctx.request_repaint();
+    }
+
+    fn close_snippets(&mut self, ctx: &egui::Context) {
+        self.snippets = None;
+        ctx.memory_mut(|m| m.stop_text_input());
+    }
+
+    fn show_snippets(&mut self, ui: &mut Ui, rect: Rect) {
+        let Some(mut p) = self.snippets.take() else { return };
+        let cwd = self.pane().and_then(|p| p.session.cwd());
+        let r = p.show(ui, rect, &self.settings, cwd, !self.overlay_open());
+        self.snippets = Some(p);
+        let ctx = ui.ctx().clone();
+        match r {
+            None => return,
+            Some(Outcome::Send(input)) => {
+                ctx.memory_mut(|m| m.stop_text_input());
+                self.run(&ctx, &Action::new("sendInput", json!({ "input": input })));
+            }
+            Some(Outcome::Leave) => ctx.memory_mut(|m| m.stop_text_input()),
+            Some(Outcome::New) => self.dialog = Some(Dialog::SaveSnippet { name: String::new(), input: String::new(), run: true }),
+            Some(Outcome::Edit) => {
+                self.run(&ctx, &Action::new("openSettings", json!({ "target": "settingsFile" })));
+            }
+            Some(Outcome::Close) => self.close_snippets(&ctx),
+        }
+        ctx.request_repaint();
     }
 
     /// Actions that only concern the focused pane.
@@ -1593,8 +1675,15 @@ impl App {
             area.min.y = r.max.y;
             self.tab_bar(ui, r, &theme, focused, dark);
         }
+        let side = self.snippets.as_ref().filter(|_| self.tabs.get(self.active).is_some_and(|t| t.root.is_some())).map(|p| p.rect(area));
+        if let Some(r) = side {
+            area.max.x = r.min.x;
+        }
         self.area = area;
         self.content(ui, area, focused, dark);
+        if let Some(r) = side {
+            self.show_snippets(ui, r);
+        }
         let active = self.active;
         for (i, t) in self.tabs.iter_mut().enumerate() {
             t.bell &= i != active;
@@ -1644,6 +1733,7 @@ impl App {
     fn content(&mut self, ui: &mut Ui, area: Rect, focused: bool, dark: bool) {
         let ctx = ui.ctx().clone();
         let overlay = self.palette.is_some() || self.dialog.is_some();
+        let elsewhere = overlay || self.snippets.is_some() && SnippetsPane::has_focus(&ctx);
         let Some(t) = self.tabs.get_mut(self.active) else { return };
         let Some(root) = &mut t.root else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
@@ -1680,7 +1770,7 @@ impl App {
                 settings: &self.settings,
                 images: &mut self.images,
                 dark,
-                focused: focused && id == focus && !overlay,
+                focused: focused && id == focus && !elsewhere,
                 interactive: !overlay,
             };
             for e in p.show(ui, rect, &mut env) {
@@ -1753,6 +1843,7 @@ impl App {
             item(ui, "Select all", Action::simple("selectAll"), true);
             item(ui, "Find...", Action::simple("find"), true);
             item(ui, "Search the web", Action::simple("searchWeb"), selected);
+            item(ui, "Save as snippet...", Action::simple("saveSnippet"), selected);
             ui.separator();
             item(ui, "Split pane right", Action::new("splitPane", json!({ "split": "right", "splitMode": "duplicate" })), true);
             item(ui, "Split pane down", Action::new("splitPane", json!({ "split": "down", "splitMode": "duplicate" })), true);
@@ -2272,6 +2363,35 @@ impl App {
                         let n = std::mem::take(name);
                         self.rename_window(n);
                         keep = false;
+                    }
+                    keep &= !n;
+                }
+                Dialog::SaveSnippet { name, input, run } => {
+                    ui.heading("Save snippet");
+                    ui.add_space(6.0);
+                    let label = ui.label("Name");
+                    let e = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY).hint_text("Optional")).labelled_by(label.id);
+                    let done = enter && e.lost_focus();
+                    if ui.memory(|m| m.focused().is_none()) && !enter {
+                        e.request_focus();
+                    }
+                    let label = ui.label("Command");
+                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                        let edit = egui::TextEdit::multiline(input).code_editor().desired_rows(2).desired_width(f32::INFINITY);
+                        ui.add(edit).labelled_by(label.id);
+                    });
+                    ui.checkbox(run, "Run it right away, instead of only typing it");
+                    let (y, n) = buttons(ui, "Save", "Cancel");
+                    if y || done {
+                        // Enter sends a carriage return
+                        let mut text = input.trim_end_matches(['\r', '\n']).replace("\r\n", "\r").replace('\n', "\r");
+                        if text.trim().is_empty() {
+                            self.toast("There is nothing to save");
+                        } else {
+                            text.extend(run.then_some('\r'));
+                            self.save_snippet(ctx, name.trim(), &text, None);
+                            keep = false;
+                        }
                     }
                     keep &= !n;
                 }

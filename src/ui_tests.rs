@@ -963,6 +963,231 @@ fn any_text_can_be_searched_for() {
     }
 }
 
+fn with_snippets() -> Value {
+    json!({ "actions": [
+        { "name": "Say hi", "command": { "action": "sendInput", "input": "echo hi$((1+1))\r" }, "keys": "ctrl+alt+h" },
+        { "name": "Half", "command": { "action": "sendInput", "input": "echo half" } },
+        { "name": "Docker", "commands": [ { "name": "Up", "command": { "action": "sendInput", "input": "echo docker compose up --detach --build --remove-orphans\r" } } ] } ] })
+}
+
+#[test]
+fn snippets_pane() {
+    let mut u = start(with_snippets());
+    u.see("$");
+    let full = u.app().pane().unwrap().rect.width();
+    u.run("splitPane", json!({ "type": "snippets" }));
+    assert_eq!(u.app().tab().unwrap().panes.len(), 1);
+    assert!(u.app().pane().unwrap().rect.width() < full - 150.0);
+    u.shot("snippets");
+    // Typing filters, and Enter sends to the terminal and goes back to it
+    u.egui_text("sayhi");
+    assert!(u.h.query_by_label("Half").is_none());
+    u.egui_key(egui::Key::Enter);
+    u.see("hi2");
+    u.type_line("echo typed$((2+2))");
+    u.see("typed4");
+    // Found by what they do, too
+    u.run("splitPane", json!({ "type": "snippets" }));
+    u.h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    u.egui_text("--detach");
+    assert!(u.h.query_by_label("Say hi").is_none() && u.h.query_by_label("Up").is_some());
+    u.h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    u.egui_key(egui::Key::Backspace);
+    // Escape leaves it open
+    u.egui_key(egui::Key::Escape);
+    assert!(u.app().snippets.is_some());
+    u.click("Half");
+    u.see("$ echo half");
+    u.press("enter");
+    u.see("half\n$");
+    // It is part of the window, and comes back with it
+    let ctx = u.h.ctx.clone();
+    let layout = u.app().layout();
+    u.click("Close the snippets pane");
+    assert!(u.app().snippets.is_none());
+    assert_eq!(u.app().pane().unwrap().rect.width(), full);
+    u.app().restore_layout(&ctx, &layout, vec![]);
+    u.steps(4);
+    assert!(u.app().snippets.is_some());
+    u.type_line("echo back$((3+3))");
+    u.see("back6");
+    // The shortcut closes it from inside
+    u.run("splitPane", json!({ "type": "snippets" }));
+    u.run("splitPane", json!({ "type": "snippets" }));
+    assert!(u.app().snippets.is_none());
+}
+
+#[test]
+fn snippets_of_the_current_folder() {
+    let mut u = start(json!({}));
+    let sub = u.dir.path().join("project/src");
+    std::fs::create_dir_all(&sub).unwrap();
+    let file = r#"{ "snippets": [ { "name": "Build it", "input": "echo building$((4+4))\r" } ] }"#;
+    std::fs::write(u.dir.path().join("project/.wt.json"), file).unwrap();
+    u.see("$");
+    u.run("showSuggestions", json!({ "source": "tasks" }));
+    assert!(u.app().palette.is_none());
+    u.run("splitPane", json!({ "type": "snippets" }));
+    assert!(u.h.query_by_label("Build it").is_none());
+    u.egui_key(egui::Key::Escape);
+    u.type_line(&format!("cd {}; echo there$((5+5))", sub.display()));
+    u.see("there10");
+    u.steps(4);
+    u.shot("snippets-folder");
+    u.click("Build it");
+    u.see("building8");
+    u.run("showSuggestions", json!({ "source": ["recentCommands", "tasks"] }));
+    u.shot("snippets-menu");
+    u.egui_text("build");
+    u.egui_key(egui::Key::Enter);
+    u.until("a second build", |a| a.pane().unwrap().session.text().matches("building8").count() == 2);
+}
+
+#[test]
+fn saving_snippets() {
+    let mut u = start(with_snippets());
+    u.see("$");
+    u.type_line("clear; echo 'make love'");
+    u.see("make love\n");
+    u.run("selectAll", json!({}));
+    u.run("saveSnippet", json!({}));
+    u.shot("snippets-save");
+    u.egui_text("Everything");
+    u.click("Save");
+    let last = |u: &mut Ui| {
+        let t = std::fs::read_to_string(u.dir.path().join("settings.json")).unwrap();
+        crate::settings::parse_jsonc(&t).unwrap()["actions"].as_array().unwrap().last().unwrap().clone()
+    };
+    let v = last(&mut u);
+    assert_eq!(v["name"], "Everything");
+    let input = v["command"]["input"].as_str().unwrap();
+    assert!(input.contains("make love\r") && input.ends_with('\r') && !input.contains('\n'), "{input:?}");
+    // The same input under another name, with a key
+    u.run("saveSnippet", json!({ "name": "Again", "commandline": "echo half", "keyChord": "ctrl+alt+g" }));
+    assert_eq!((last(&mut u)["name"].as_str(), last(&mut u)["keys"].as_str()), (Some("Again"), Some("ctrl+alt+g")));
+    let names: Vec<_> = u.app().settings.actions.commands.iter().map(|c| c.name.clone()).collect();
+    assert!(names.contains(&"Half".into()) && names.contains(&"Again".into()));
+    // Nothing to save
+    u.run("saveSnippet", json!({ "commandline": "" }));
+    assert_eq!(last(&mut u)["name"], "Again");
+}
+
+#[test]
+fn snippets_pane_fits_any_window() {
+    for size in [vec2(240.0, 120.0), vec2(320.0, 700.0), vec2(1600.0, 200.0)] {
+        let mut u = start_with(with_snippets(), size);
+        u.run("splitPane", json!({ "type": "snippets" }));
+        let r = u.app().pane().unwrap().rect;
+        assert!(r.width() >= size.x * 0.35, "{size}: {r}");
+        // Pulled far too wide, then far too narrow
+        for x in [-500.0, size.x + 500.0] {
+            let edge = egui::pos2(u.app().pane().unwrap().rect.max.x, size.y - 20.0);
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            u.h.event(egui::Event::PointerMoved(edge));
+            u.steps(1);
+            u.h.event(button(edge, true));
+            u.steps(1);
+            let to = egui::pos2(x, edge.y);
+            u.h.event(egui::Event::PointerMoved(to));
+            u.steps(2);
+            u.h.event(button(to, false));
+            u.steps(2);
+            let r = u.app().pane().unwrap().rect;
+            assert!(r.width() >= size.x * 0.35 && r.max.x <= size.x - size.x.min(300.0) * 0.55, "{size} dragged to {x}: {r}");
+        }
+    }
+}
+
+#[test]
+fn snippets_go_where_typing_would() {
+    let mut u = start(with_snippets());
+    u.see("$");
+    u.run("splitPane", json!({ "split": "right" }));
+    u.see("$");
+    u.run("splitPane", json!({ "type": "snippets" }));
+    let hits = |a: &mut App| a.tab().unwrap().panes.values().filter(|p| p.session.text().contains("hi2")).count();
+    u.run("toggleReadOnlyMode", json!({}));
+    u.click("Say hi");
+    std::thread::sleep(Duration::from_millis(150));
+    u.steps(2);
+    assert_eq!(hits(u.app()), 0);
+    u.run("toggleReadOnlyMode", json!({}));
+    u.click("Say hi");
+    u.until("one pane to say hi", |a| hits(a) == 1);
+    u.run("toggleBroadcastInput", json!({}));
+    u.click("Say hi");
+    u.until("both panes to say hi", |a| hits(a) == 2);
+    // The settings tab has no terminal to send anything to
+    let ctx = u.h.ctx.clone();
+    u.run("openSettings", json!({ "target": "settingsUI" }));
+    assert!(u.h.query_by_label("Say hi").is_none());
+    for a in ["splitPane", "newTab"] {
+        u.run(a, json!({ "type": "snippets" }));
+        assert_eq!((u.app().tabs.len(), u.app().snippets.is_some()), (2, true));
+    }
+    u.run("showSuggestions", json!({}));
+    u.egui_key(egui::Key::Enter);
+    u.app().close_tab(1);
+    u.steps(3);
+    u.egui_key(egui::Key::Escape);
+    u.app().run(&ctx, &Action::simple("closePane"));
+    u.steps(3);
+    assert!(u.app().check().is_ok());
+    u.type_line("echo fine$((3+3))");
+    u.see("fine6");
+}
+
+#[test]
+fn the_snippets_list_keeps_up() {
+    let mut u = start(with_snippets());
+    u.see("$");
+    u.run("splitPane", json!({ "type": "snippets" }));
+    // Around the end of the list and back
+    u.egui_key(egui::Key::ArrowUp);
+    u.egui_key(egui::Key::ArrowUp);
+    // The selected one is gone by the time it is chosen
+    let ctx = u.h.ctx.clone();
+    let mut s = u.app().settings.clone();
+    let mut v = s.user.clone();
+    v["actions"] = json!([{ "name": "Only", "command": { "action": "sendInput", "input": "echo only$((7+1))\r" } }]);
+    s.save(v).unwrap();
+    u.app().apply_settings(&ctx, s);
+    u.steps(2);
+    assert!(u.h.query_by_label("Say hi").is_none());
+    u.egui_key(egui::Key::Enter);
+    u.see("only8");
+    // Nothing to choose from
+    let mut s = u.app().settings.clone();
+    let mut v = s.user.clone();
+    v["actions"] = json!([]);
+    s.save(v).unwrap();
+    u.app().apply_settings(&ctx, s);
+    u.run("splitPane", json!({ "type": "snippets" }));
+    for k in [egui::Key::ArrowDown, egui::Key::Enter, egui::Key::ArrowUp] {
+        u.egui_key(k);
+    }
+    // Made with the keyboard alone
+    u.click("New snippet");
+    u.egui_text("Quick \"one\" 🦀");
+    u.egui_key(egui::Key::Enter);
+    assert!(u.app().settings.actions.commands.iter().all(|c| !c.name.starts_with("Quick")), "saved without a command");
+    u.h.get_by_label("Command").focus();
+    u.steps(2);
+    u.egui_text("echo quick$((4+5))");
+    u.h.get_by_label("Name").focus();
+    u.steps(2);
+    u.egui_key(egui::Key::Enter);
+    u.click("Quick \"one\" 🦀");
+    u.see("quick9");
+    let text = u.text();
+    assert_eq!((text.matches("only8").count(), text.matches("quick9").count()), (1, 1), "{text}");
+}
+
 #[test]
 fn tabs_and_panes_stay_consistent() {
     let mut u = start(json!({ "defaultProfile": "{2}", "newTabPosition": "afterCurrentTab" }));
@@ -976,7 +1201,8 @@ fn tabs_and_panes_stay_consistent() {
     let mut done = vec![];
     for _ in 0..600 {
         let (d, i) = (dirs[rnd(dirs.len())], [0.0, 1.0, 2.0, 7.0, -1.0, 4294967295.0][rnd(6)]);
-        let (name, args) = match rnd(24) {
+        let (name, args) = match rnd(25) {
+            24 => ("splitPane", json!({ "type": "snippets" })),
             0..=1 => ("newTab", json!({ "background": rnd(2) == 0 })),
             2..=5 => ("splitPane", json!({ "split": d, "size": ([0.0, 0.3, 1.0, 9.0][rnd(4)]) })),
             6 => ("closeTab", if rnd(2) == 0 { json!({}) } else { json!({ "index": i }) }),

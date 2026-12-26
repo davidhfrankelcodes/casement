@@ -18,6 +18,7 @@ mod session;
 mod settings;
 mod settings_ui;
 mod snapshot;
+mod snippets;
 mod state;
 mod text;
 mod transfer;
@@ -71,6 +72,11 @@ fn main() -> ExitCode {
     rename::bring_over();
     let settings = settings::Settings::load();
 
+    if !cli.actions.is_empty() && cli.actions.iter().all(|a| a.name == "saveSnippet") {
+        // No window needed. Open ones notice the changed file
+        return save_snippets(settings, &cli.actions);
+    }
+
     if cli.quake {
         cli.window = Some(quake::NAME.into());
     }
@@ -104,6 +110,17 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn save_snippets(mut s: settings::Settings, actions: &[Action]) -> ExitCode {
+    for a in actions {
+        if let Err(e) = s.add_snippet(a.str("name").unwrap_or(""), a.str("commandline").unwrap_or(""), a.str("keyChord")) {
+            eprintln!("sashlight: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    println!("Saved to {}", s.path.display());
+    ExitCode::SUCCESS
 }
 
 /// Show or toggle a quake window that is already running.

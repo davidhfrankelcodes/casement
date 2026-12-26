@@ -51,6 +51,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("resizePane", "Resize pane"),
     ("restartConnection", "Restart connection"),
     ("restoreLastClosed", "Reopen the last closed pane or tab"),
+    ("saveSnippet", "Save snippet..."),
     ("scrollDown", "Scroll down"),
     ("scrollDownPage", "Scroll down one page"),
     ("scrollToBottom", "Scroll to the bottom of history"),
@@ -69,6 +70,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("setMaximized", "Set maximized"),
     ("setTabColor", "Set tab color"),
     ("showContextMenu", "Show context menu"),
+    ("showSuggestions", "Run snippet..."),
     ("splitPane", "Split pane"),
     ("swapPane", "Swap pane"),
     ("switchSelectionEndpoint", "Switch selection endpoint"),
@@ -177,6 +179,7 @@ impl Action {
                 return if i > 1e6 { "Switch to the last tab".into() } else { format!("Switch to tab {}", i + 1.0) };
             }
             "movePane" if self.f64("index").unwrap_or(0.0) > 1e6 => return "Move pane to new tab".into(),
+            "splitPane" if s("type") == "snippets" => return "Open snippets pane".into(),
             "splitPane" if s("splitMode") == "duplicate" => {
                 return match s("split") {
                     "auto" | "" => "Duplicate pane".into(),
@@ -360,6 +363,7 @@ pub enum Body {
 pub struct Command {
     pub id: String,
     pub name: String,
+    pub description: String,
     pub body: Body,
 }
 
@@ -451,7 +455,8 @@ fn parse_command(v: &Value, profiles: &[Profile], schemes: &[Scheme]) -> Result<
         Body::Run(a) => format!("User.{}", a.to_json()),
         Body::Menu(_) => format!("User.menu.{name}"),
     });
-    Ok(Command { id, name, body })
+    let description = v.get("description").and_then(Value::as_str).unwrap_or("").into();
+    Ok(Command { id, name, description, body })
 }
 
 pub fn build(defaults: &Value, user: &Value, profiles: &[Profile], schemes: &[Scheme], warnings: &mut Vec<String>) -> ActionMap {
