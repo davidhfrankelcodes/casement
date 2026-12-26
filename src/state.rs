@@ -1,5 +1,6 @@
 //! Machine-written state (not settings): remembered profiles, and the last window's tabs and text.
 
+use crate::place::{Monitor, Place};
 use crate::session::Saved;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,6 +30,7 @@ pub struct Window {
     pub layout: Value,
     /// Where it was, if that is known.
     pub workspace: Option<String>,
+    pub monitor: Option<Monitor>,
     /// The file with the text of the panes in `layout`, in the order they appear there.
     text: Option<String>,
     /// When it was closed, in milliseconds. Windows that were killed never get to say.
@@ -36,8 +38,12 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(id: String, name: String, layout: Value, workspace: Option<String>) -> Self {
-        Window { id, name, layout, workspace, text: None, closed: None }
+    pub fn new(id: String, name: String, layout: Value, place: Option<Place>) -> Self {
+        let (workspace, monitor) = place.map(|p| (p.workspace, p.monitor)).unzip();
+        Window { id, name, layout, workspace, monitor: monitor.flatten(), text: None, closed: None }
+    }
+    pub fn place(&self) -> Option<Place> {
+        Some(Place { workspace: self.workspace.clone()?, monitor: self.monitor.clone() })
     }
 }
 
@@ -115,8 +121,10 @@ fn save_window_in(dir: &Path, mut w: Window, text: Option<Vec<Saved>>, closed: O
             w.text = Some(name);
         }
         w.closed = closed;
-        if w.workspace.is_none() {
-            w.workspace = st.windows.iter().find(|o| o.id == w.id).and_then(|o| o.workspace.clone());
+        if w.workspace.is_none()
+            && let Some(old) = st.windows.iter().find(|o| o.id == w.id)
+        {
+            (w.workspace, w.monitor) = (old.workspace.clone(), old.monitor.clone());
         }
         // This window outlived those closed a while ago, so they were closed for good
         let recent = now().saturating_sub(TOGETHER);
@@ -281,8 +289,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let d = tmp.path();
         for (now, kept) in [(None, None), (Some("3"), Some("3")), (None, Some("3")), (Some("name:web"), Some("name:web"))] {
-            save_window_in(d, Window { workspace: now.map(String::from), ..win("a", 1) }, None, None).unwrap();
-            assert_eq!(load_from(d).windows[0].workspace.as_deref(), kept);
+            let place =
+                |w: Option<&str>| w.map(|w| Place { workspace: w.into(), monitor: serde_json::from_value(json!({ "name": w })).ok() });
+            save_window_in(d, Window::new("a".into(), String::new(), json!({ "tabs": [0] }), place(now)), None, None).unwrap();
+            assert_eq!(load_from(d).windows[0].place(), place(kept));
         }
     }
 

@@ -49,8 +49,13 @@ fn stay_in_history(t: &mut Term) {
     }
 }
 
+/// The rest of a tag of this kind. Saved text may still have those from before the program was renamed.
+fn untag<'a>(uri: &'a str, kind: &str) -> Option<&'a str> {
+    uri.strip_prefix(kind).or_else(|| uri.strip_prefix("casement-")?.strip_prefix(kind.strip_prefix("sashlight-")?))
+}
+
 pub fn is_mark_uri(uri: &str) -> bool {
-    uri.starts_with(PROMPT) || uri.starts_with(COMMAND)
+    untag(uri, PROMPT).or(untag(uri, COMMAND)).is_some()
 }
 
 pub enum TermEvent {
@@ -569,7 +574,7 @@ impl Session {
         let mut last = 0;
         for l in t.topmost_line().0..=t.bottommost_line().0 {
             let row = &t.grid()[Line(l)];
-            let id = (0..t.columns().min(4)).find_map(|c| row[Column(c)].hyperlink()?.uri().strip_prefix(PROMPT)?.parse::<u32>().ok());
+            let id = (0..t.columns().min(4)).find_map(|c| untag(row[Column(c)].hyperlink()?.uri(), PROMPT)?.parse::<u32>().ok());
             if let Some(id) = id
                 && id != last
             {
@@ -587,7 +592,7 @@ impl Session {
         let mut span: Option<(Point, Point)> = None;
         for l in start..=end {
             for c in 0..t.columns() {
-                if t.grid()[Line(l)][Column(c)].hyperlink().is_some_and(|h| h.uri().starts_with(COMMAND)) {
+                if t.grid()[Line(l)][Column(c)].hyperlink().is_some_and(|h| untag(h.uri(), COMMAND).is_some()) {
                     let p = Point::new(Line(l), Column(c));
                     span = Some((span.map_or(p, |s| s.0), p));
                 }
@@ -1183,6 +1188,26 @@ pub mod tests {
     }
 
     /// Files written by one version are read by the next. If this fails, raise `state::FORMAT`.
+    #[test]
+    fn marks_from_before_the_new_name_still_work() {
+        let p = Settings::from_text("/x".into(), "{}".into()).profiles[0].clone();
+        let found = |name: &str| {
+            let (s, _) = Session::blank(&p, " ", GridSize { cols: 20, rows: 6 }, (8, 16), &egui::Context::default());
+            let tag = |kind: &str, text: &str| format!("\x1b]8;id=1;{name}-{kind}:1\x07{text}\x1b]8;;\x07");
+            s.print(&format!("before\r\n{}{}\r\nout", tag("prompt", "$ "), tag("command", "ls -l")));
+            let term = s.term.lock();
+            let marks = s.marks(&term);
+            (marks.iter().map(|m| m.line).collect::<Vec<_>>(), s.command_span(&term, &marks, 0, false))
+        };
+        assert_eq!(found("casement"), found("sashlight"));
+        let command = Some((Point::new(Line(1), Column(2)), Point::new(Line(1), Column(6))));
+        assert_eq!(found("casement"), (vec![1], command));
+        for name in ["casement", "sashlight"] {
+            assert!(is_mark_uri(&format!("{name}-prompt:1")) && is_mark_uri(&format!("{name}-command:1")));
+        }
+        assert!(!is_mark_uri("https://example.com/casement-prompt:1") && !is_mark_uri("prompt:1"));
+    }
+
     #[test]
     fn saved_text_keeps_its_format() {
         let p = Settings::from_text("/x".into(), "{}".into()).profiles[0].clone();
