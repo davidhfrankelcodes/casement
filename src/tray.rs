@@ -210,6 +210,7 @@ mod tests {
         assert_eq!(l("work", "vim"), "work: vim");
         assert_eq!(l("_quake", "my_file"), "Quake: my__file");
         assert_eq!(l("", "a\nb"), "a b");
+        assert_eq!(l("", "✳ Claude Code"), "✳ Claude Code");
         assert_eq!(l("", &"é".repeat(80)).chars().count(), 60);
     }
 
