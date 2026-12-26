@@ -1291,7 +1291,8 @@ fn draws_images() {
     u.see("$");
     // Red above blue, each 24 dots high, then a transparent part
     let image = "\\033P9;1q#1;2;100;0;0!90~-!90~-!90~-!90~-#2;2;0;0;100!90~-!90~-!90~-!90~-!90?-\\033\\134";
-    u.type_line(&format!("clear; printf '{image}\\r\\n\\n\\n\\nbelow\\n'"));
+    u.type_line(&format!("clear; printf '{image}\\r\\n\\n\\n\\nbe\\154ow\\n'"));
+    // Written differently above, so this isn't the command itself
     u.see("below");
     let count = |i: &image::RgbaImage, c: [u8; 3]| i.pixels().filter(|p| p.0[..3] == c).count();
     let img = u.shot("image");
