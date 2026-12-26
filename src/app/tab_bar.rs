@@ -370,7 +370,7 @@ impl App {
                 let r = Rect::from_min_size(pos2(right + 46.0 * k as f32, bar.min.y), vec2(46.0, 32.0));
                 if icon_button(ui, &painter, r, ("caption", k), icon, fg).clicked() {
                     match k {
-                        0 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+                        0 => self.minimize(&ctx),
                         1 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
                         _ => self.request_close(&ctx),
                     }

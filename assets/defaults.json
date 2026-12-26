@@ -33,6 +33,8 @@
     "tabWidthMode": "equal",
     "alwaysOnTop": false,
     "autoHideWindow": false,
+    "minimizeToNotificationArea": false,
+    "alwaysShowNotificationIcon": false,
     "disableAnimations": false,
     "disabledProfileSources": [],
     "newTabMenu": [ { "type": "remainingProfiles" } ],

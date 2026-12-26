@@ -143,6 +143,8 @@ pub struct App {
     down: HashSet<KeyCode>,
     focus_mode: bool,
     pub on_top: bool,
+    /// When other windows were last told our title.
+    told_title: Option<Instant>,
     style_key: String,
     title: String,
     /// For a window that is opening where it was last time.
@@ -235,6 +237,7 @@ impl App {
             down: HashSet::new(),
             focus_mode: focus_mode || matches!(mode, LaunchMode::Focus | LaunchMode::MaximizedFocus),
             on_top: settings.globals.always_on_top,
+            told_title: None,
             style_key: String::new(),
             title: String::new(),
             placing: None,
@@ -259,6 +262,7 @@ impl App {
             settings,
         };
         app.show_warnings();
+        app.apply_tray();
         match origin {
             Origin::Nothing => {}
             Origin::Tab(p) => {
@@ -587,6 +591,20 @@ impl App {
                 self.dialog = Some(Dialog::CloseWindow);
             }
         }
+        // A window that was left for another workspace isn't drawn again, and then only `raw` is up to date
+        let focused = ctx.input(|i| i.raw.focused);
+        if focused != self.was_focused {
+            self.was_focused = focused;
+            if focused {
+                if let Some(s) = &mut self.server {
+                    s.announce();
+                }
+            } else if self.settings.globals.auto_hide_window && self.is_quake() && quake::on_hyprland() {
+                std::thread::spawn(|| quake::show(quake::Show::Off, std::process::id()));
+            } else if self.settings.globals.auto_hide_window {
+                self.minimize(ctx);
+            }
+        }
         if self.unsized_quake
             && self.is_quake()
             && let Some(m) = ctx.input(|i| i.viewport().monitor_size)
@@ -617,7 +635,6 @@ impl App {
         }
 
         let mut close = vec![];
-        let window_focused = ctx.input(|i| i.focused);
         let mut attention = false;
         for (ti, t) in self.tabs.iter_mut().enumerate() {
             for p in t.panes.values_mut() {
@@ -630,7 +647,7 @@ impl App {
                             let quiet = p.bell.is_some_and(|b| b.elapsed() < Duration::from_millis(100));
                             p.bell = Some(Instant::now());
                             t.bell = ti != self.active;
-                            attention |= p.profile.bell("taskbar") && !window_focused;
+                            attention |= p.profile.bell("taskbar") && !focused;
                             if p.profile.bell("audible") && !quiet {
                                 ring(p.profile.raw.get("bellSound"));
                             }
@@ -672,6 +689,7 @@ impl App {
             self.quitting = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
+        self.tell_title(ctx);
         self.save_layout(ctx, false, false);
     }
 
@@ -696,7 +714,12 @@ impl App {
             self.on_top = on_top;
             self.apply_level(ctx);
         }
+        let hid = self.settings.globals.minimize_to_notification_area;
         self.settings = new;
+        self.apply_tray();
+        if hid && !self.settings.globals.minimize_to_notification_area {
+            crate::tray::unhide();
+        }
         self.forget_unwanted();
         self.images.clear();
         self.icons_for = 0.0;
@@ -786,18 +809,6 @@ impl App {
         let ctx = ui.ctx().clone();
         self.keys(&ctx);
         let focused = ctx.input(|i| i.focused);
-        if focused != self.was_focused {
-            self.was_focused = focused;
-            if focused {
-                if let Some(s) = &self.server {
-                    s.announce();
-                }
-            } else if self.settings.globals.auto_hide_window && self.is_quake() && quake::on_hyprland() {
-                std::thread::spawn(|| quake::show(quake::Show::Off, std::process::id()));
-            } else if self.settings.globals.auto_hide_window {
-                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-            }
-        }
         let dark = self.dark(&ctx);
         let theme = self.settings.theme(dark);
         self.style(&ctx, &theme);

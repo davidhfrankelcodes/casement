@@ -145,8 +145,12 @@ impl App {
                 }
                 // Hiding the quake window mustn't bring it straight back
                 if !list.iter().all(|a| a.name == "quakeMode") {
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    self.come_forward(ctx);
                 }
+            }
+            ipc::Message::Show => {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
             ipc::Message::Offer(pid) => self.offered = Some((pid, Instant::now())),
             ipc::Message::Claim(pid) => {
@@ -160,7 +164,7 @@ impl App {
                 let at = self.drop_at.take().filter(|(p, t)| t.elapsed() < Duration::from_secs(3) && p.y < TAB_BAR);
                 let at = at.map(|(p, _)| self.tab_centers.iter().filter(|c| **c < p.x).count());
                 self.adopt(ctx, p, at);
-                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                self.come_forward(ctx);
             }
         }
     }
@@ -220,6 +224,40 @@ impl App {
             s.name = name;
             s.announce();
         }
+    }
+
+    /// Something new is here for the user to see.
+    fn come_forward(&self, ctx: &egui::Context) {
+        if self.settings.globals.minimize_to_notification_area {
+            crate::tray::unhide();
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
+    pub(super) fn minimize(&self, ctx: &egui::Context) {
+        if !(self.settings.globals.minimize_to_notification_area && crate::tray::hide()) {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+    }
+
+    /// Have the tray icon there or not, as the settings say.
+    pub(super) fn apply_tray(&self) {
+        let g = &self.settings.globals;
+        crate::tray::want(g.always_show_notification_icon || g.minimize_to_notification_area);
+    }
+
+    /// Keep the title that others see up to date. Some programs change it many times a second.
+    pub(super) fn tell_title(&mut self, ctx: &egui::Context) {
+        const PAUSE: Duration = Duration::from_secs(1);
+        let title = self.tabs.get(self.active).map_or(String::new(), Tab::title);
+        let Some(s) = self.server.as_mut().filter(|s| s.title != title) else { return };
+        let wait = self.told_title.map_or(Duration::ZERO, |t| PAUSE.saturating_sub(t.elapsed()));
+        if !wait.is_zero() {
+            return ctx.request_repaint_after(wait);
+        }
+        self.told_title = Some(Instant::now());
+        s.title = title;
+        s.write();
     }
 
     pub(super) fn apply_level(&self, ctx: &egui::Context) {

@@ -23,6 +23,7 @@ mod snippets;
 mod state;
 mod text;
 mod transfer;
+mod tray;
 mod tree;
 #[cfg(test)]
 mod ui_tests;

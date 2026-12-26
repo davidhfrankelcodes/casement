@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-fn dir() -> PathBuf {
+pub fn dir() -> PathBuf {
     if let Some(d) = std::env::var_os("SASHLIGHT_CONFIG_DIR") {
         return PathBuf::from(d).join("run");
     }
@@ -25,6 +25,8 @@ fn dir() -> PathBuf {
 pub struct Window {
     pub id: u64,
     pub name: String,
+    /// Of the tab in front.
+    pub title: String,
     focused: u64,
     sock: PathBuf,
 }
@@ -35,6 +37,10 @@ impl Window {
     }
     pub fn is_quake(&self) -> bool {
         self.name == crate::quake::NAME
+    }
+    #[cfg(test)]
+    pub fn example(id: u64, name: &str, title: &str) -> Self {
+        Window { id, name: name.into(), title: title.into(), focused: 0, sock: format!("/x/{}.sock", id + 100).into() }
     }
 }
 
@@ -56,6 +62,7 @@ pub fn windows() -> Vec<Window> {
         out.push(Window {
             id: v["id"].as_u64().unwrap_or(0),
             name: v["name"].as_str().unwrap_or("").into(),
+            title: v["title"].as_str().unwrap_or("").into(),
             focused: v["focused"].as_u64().unwrap_or(0),
             sock,
         });
@@ -84,6 +91,8 @@ pub fn resolve(spec: &str, windows: &[Window]) -> Target {
 
 pub enum Message {
     Run(Vec<Action>),
+    /// Come to the front.
+    Show,
     /// The window of this process has a tab that was dropped outside it. Is the pointer here?
     Offer(u32),
     /// The window of this process has the pointer, and wants the tab we offered.
@@ -101,6 +110,10 @@ fn say(w: &Window, v: &Value) -> std::io::Result<()> {
 
 pub fn send(w: &Window, actions: &[Action]) -> std::io::Result<()> {
     say(w, &Value::Array(actions.iter().map(Action::to_json).collect()))
+}
+
+pub fn show(w: &Window) -> std::io::Result<()> {
+    say(w, &json!("show"))
 }
 
 pub fn offer(w: &Window) -> std::io::Result<()> {
@@ -128,6 +141,8 @@ fn hear(s: &mut UnixStream) -> Result<Option<Message>, String> {
         return Ok(Some(Message::Offer(p)));
     } else if let Some(p) = pid("claim") {
         return Ok(Some(Message::Claim(p)));
+    } else if v == "show" {
+        return Ok(Some(Message::Show));
     } else if v == transfer::hello() {
         return transfer::receive(s).map(|p| Some(Message::Adopt(p))).map_err(|e| e.to_string());
     }
@@ -137,6 +152,8 @@ fn hear(s: &mut UnixStream) -> Result<Option<Message>, String> {
 pub struct Server {
     pub id: u64,
     pub name: String,
+    pub title: String,
+    focused: u64,
     base: PathBuf,
     pub inbox: Arc<Mutex<Vec<Message>>>,
 }
@@ -172,15 +189,19 @@ impl Server {
                 };
             }
         });
-        let s = Server { id, name, base, inbox };
+        let mut s = Server { id, name, title: String::new(), focused: 0, base, inbox };
         s.announce();
         Ok(s)
     }
 
     /// Record our name, and that we're the most recently used window.
-    pub fn announce(&self) {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        let info = json!({ "id": self.id, "name": self.name, "focused": now }).to_string();
+    pub fn announce(&mut self) {
+        self.focused = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        self.write();
+    }
+
+    pub fn write(&self) {
+        let info = json!({ "id": self.id, "name": self.name, "title": self.title, "focused": self.focused }).to_string();
         // Others may be reading it, and would take half a file for a window that isn't there
         let new = self.base.with_extension("new");
         let _ = std::fs::write(&new, info).and_then(|()| std::fs::rename(&new, self.base.with_extension("json")));
@@ -201,7 +222,14 @@ mod tests {
     #[test]
     fn a_window_never_looks_half_there() {
         let tmp = tempfile::tempdir().unwrap();
-        let s = Server { id: 1, name: "a name".into(), base: tmp.path().join("1"), inbox: Default::default() };
+        let mut s = Server {
+            id: 1,
+            name: "a name".into(),
+            title: String::new(),
+            focused: 0,
+            base: tmp.path().join("1"),
+            inbox: Default::default(),
+        };
         s.announce();
         let file = s.base.with_extension("json");
         std::thread::scope(|t| {
@@ -215,7 +243,7 @@ mod tests {
 
     #[test]
     fn windows_are_found_by_number_and_name() {
-        let w = |id, name: &str| Window { id, name: name.into(), focused: 0, sock: format!("/x/{}.sock", id + 100).into() };
+        let w = |id, name: &str| Window::example(id, name, "");
         let all = [w(2, "work"), w(1, "")];
         let got = |s: &str| match resolve(s, &all) {
             Target::Existing(w) => format!("{}", w.id),
