@@ -2,6 +2,7 @@
 
 use crate::actions::{Body, Command};
 use crate::settings::Settings;
+use crate::snippets::preview;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Sense, vec2};
 
 enum Mode {
@@ -63,6 +64,19 @@ pub fn fuzzy(needle: &str, hay: &str) -> Option<(i32, Vec<usize>)> {
     Some((rows[n.len() - 1][end]?.0 - h.len() as i32 / 8, at))
 }
 
+/// What a snippet with a name of its own sends, cut short.
+fn input_of(c: &Command) -> String {
+    let Body::Run(a) = &c.body else { return String::new() };
+    let Some(input) = a.str("input").filter(|_| a.name == "sendInput").map(preview) else { return String::new() };
+    if input == c.name {
+        return String::new();
+    }
+    // The end says whether it runs at once
+    let n = input.chars().count();
+    let skipped = |from: usize| input.chars().skip(from).collect::<String>();
+    if n > 40 { format!("{}…{}", input.chars().take(36).collect::<String>(), skipped(n - 3)) } else { input }
+}
+
 impl Palette {
     fn new(mode: Mode, text: &str) -> Self {
         Palette { mode, text: text.into(), selected: 0, fresh: true }
@@ -95,7 +109,7 @@ impl Palette {
                 (q, s.actions.commands.iter().map(item).collect())
             }
             Mode::Menu(_, items) => {
-                (&self.text, items.iter().map(|c| (c.name.clone(), String::new(), matches!(c.body, Body::Menu(_)))).collect())
+                (&self.text, items.iter().map(|c| (c.name.clone(), input_of(c), matches!(c.body, Body::Menu(_)))).collect())
             }
             Mode::Tabs => (&self.text, tabs.iter().map(|t| (t.clone(), String::new(), false)).collect()),
         };
@@ -104,7 +118,10 @@ impl Palette {
             .into_iter()
             .enumerate()
             .filter_map(|(i, (name, keys, sub))| {
-                let (mut score, at) = fuzzy(query, &name)?;
+                // By what it sends, all of it and not only the part that is shown
+                let typed = matches!(&self.mode, Mode::Menu(_, items) if matches!(&items[i].body, Body::Run(a)
+                    if a.str("input").is_some_and(|t| t.to_lowercase().contains(&query.to_lowercase()))));
+                let (mut score, at) = fuzzy(query, &name).or(typed.then_some((0, vec![])))?;
                 if empty && self.is_root() {
                     score = recent.iter().position(|r| *r == s.actions.commands[i].id).map_or(0, |p| 100 - p as i32);
                 }
@@ -266,6 +283,29 @@ mod tests {
         let s = |n, h| fuzzy(n, h).unwrap().0;
         assert!(s("tab", "New tab") > s("tab", "Toggle always on top... b"));
         assert!(s("split r", "Split pane right") > s("split r", "Split pane up, or"));
+    }
+
+    #[test]
+    fn snippets_are_found_by_what_they_do() {
+        let long = "docker compose up --detach --build --remove-orphans && echo done\\r";
+        let text = format!(
+            r#"{{ "actions": [ {{ "name": "Start", "command": {{ "action": "sendInput", "input": "{long}" }} }}, {{ "command": {{ "action": "sendInput", "input": "ls -la" }} }} ] }}"#
+        );
+        let s = Settings::from_text("/x".into(), text);
+        let mut p = Palette::menu("Snippets", crate::snippets::commands(&s, None));
+        let mut find = |q: &str| {
+            p.text = q.into();
+            p.rows(&s, &[], &[]).into_iter().map(|r| (r.1, r.2)).collect::<Vec<_>>()
+        };
+        let all = find("");
+        assert_eq!(all.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["Start", "ls -la"]);
+        // Cut short, but not where it says that it runs at once
+        assert!(all[0].1.starts_with("docker compose up") && all[0].1.ends_with('↵') && all[0].1.chars().count() == 40, "{}", all[0].1);
+        assert_eq!(all[1].1, "");
+        assert_eq!(find("start").len(), 1);
+        assert_eq!(find("COMPOSE")[0].0, "Start");
+        assert_eq!(find("remove-orphans").len(), 1);
+        assert!(find("nothing like it").is_empty());
     }
 
     #[test]

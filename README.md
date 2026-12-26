@@ -59,6 +59,33 @@ Values are looked up in the profile, then `profiles.defaults`, then the built-in
 `ctrl+v` is left to programs, since vim and shells use it. To paste with it as Windows
 Terminal does, add `{ "keys": "ctrl+v", "id": "Terminal.PasteFromClipboard" }` to `keybindings`.
 
+## Snippets
+
+Snippets are commands you keep to run again: every `sendInput` action in your settings. Save one by
+selecting text and choosing "Save as snippet" from its menu, or from a shell:
+
+    sashlight x-save -n "Disk use" -k ctrl+alt+d -- du -sh .
+
+One saved that way is typed but not run.
+
+"Open snippets pane" in the command palette lists them beside your terminal, and "Run snippet..." in a
+menu. Neither has a key binding until you give it one. A snippet that ends in ↵ runs at once. The others
+are only typed, so you can finish them. In `settings.json`, `\r` is the enter key:
+
+```json
+"actions": [
+    { "name": "Git", "commands": [
+        { "name": "Status", "command": { "action": "sendInput", "input": "git status\r" } },
+        { "name": "Commit", "command": { "action": "sendInput", "input": "git commit -m " } } ] }
+]
+```
+
+A project can bring its own in a `.wt.json`, as in Windows Terminal. They are listed while you are in its folder or below:
+
+```json
+{ "snippets": [ { "name": "Build", "input": "make\r", "description": "Build everything" } ] }
+```
+
 ## Moving tabs between windows
 
 Drag a tab onto another Sashlight window, or drop it anywhere else to give it a window of its own.
@@ -129,7 +156,7 @@ Leave the snippet out in that case.
 ## Not the same as Windows Terminal
 
 Missing so far: `globalSummon` for windows other than the quake one, sixel
-images, custom pixel shaders, the suggestions UI, `snippets`, JSON fragment extensions,
+images, custom pixel shaders, suggestions other than snippets, JSON fragment extensions,
 `experimental.colorSelection`, and the tray icon.
 
 Different on Linux: blur behind a translucent window comes from your compositor;

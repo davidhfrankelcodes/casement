@@ -1,7 +1,7 @@
 //! The settings model: `defaults.json` < `profiles.defaults` < each profile, all kept as raw JSON
 //! so the settings UI can tell "set here" from "inherited", then resolved into typed structs.
 
-use crate::actions::{self, Action, ActionMap};
+use crate::actions::{self, Action, ActionMap, Body, Chord};
 use alacritty_terminal::vte::ansi::Rgb;
 use jsonc_parser::cst::{CstArray, CstInputValue, CstObject, CstRootNode};
 use serde::de::DeserializeOwned;
@@ -345,7 +345,11 @@ pub fn parse_jsonc(text: &str) -> Result<Value, String> {
     if text.trim().is_empty() {
         return Ok(json!({}));
     }
-    jsonc_parser::parse_to_serde_value::<Value>(text, &Default::default()).map_err(|e| e.to_string())
+    match jsonc_parser::parse_to_serde_value::<Value>(text, &Default::default()) {
+        // Nothing but comments
+        Ok(Value::Null) => Ok(json!({})),
+        r => r.map_err(|e| e.to_string()),
+    }
 }
 
 /// Overlay `over` onto `base`; objects merge key by key, everything else replaces.
@@ -729,6 +733,34 @@ impl Settings {
     }
 
     /// Write a changed user layer, touching only what differs so comments and layout survive.
+    /// Add a `sendInput` action to the user's settings.
+    pub fn add_snippet(&mut self, name: &str, input: &str, keys: Option<&str>) -> Result<(), String> {
+        if self.broken {
+            return Err("There is a mistake in settings.json. Fix that first.".into());
+        }
+        if input.is_empty() {
+            return Err("There is nothing to save".into());
+        }
+        let command = Action::new("sendInput", json!({ "input": input }));
+        let mut item = json!({ "command": command.to_json() });
+        // Without ids, two snippets with the same input would be one and the same
+        if self.actions.commands.iter().any(|c| matches!(&c.body, Body::Run(a) if *a == command)) {
+            item["id"] = format!("User.snippet.{}", uuid::Uuid::new_v4().simple()).into();
+        }
+        if !name.is_empty() {
+            item["name"] = name.into();
+        }
+        if let Some(k) = keys {
+            item["keys"] = Chord::parse(k)?.to_setting().into();
+        }
+        let mut user = self.user.clone();
+        match user.as_object_mut().map(|o| o.entry("actions").or_insert(json!([]))) {
+            Some(Value::Array(a)) => a.push(item),
+            _ => return Err("\"actions\" in settings.json is not a list".into()),
+        }
+        self.save(user)
+    }
+
     pub fn save(&mut self, new_user: Value) -> Result<(), String> {
         // Someone may have edited the file since we read it. Never clobber that.
         if let Ok(disk) = std::fs::read_to_string(&self.path)
@@ -942,6 +974,41 @@ mod tests {
         std::fs::write(&p, "{ \"theme\": \"light\" }").unwrap();
         assert!(s.save(json!({ "copyOnSelect": true })).is_err());
         assert!(std::fs::read_to_string(&p).unwrap().contains("light"));
+    }
+
+    #[test]
+    fn snippets_are_added_to_any_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let add = |text: &str, name: &str, keys| {
+            std::fs::write(&path, text).unwrap();
+            let r = Settings::from_text(path.clone(), text.into()).add_snippet(name, "echo \"hé\" \\ \u{1b}[A\r", keys);
+            (r, std::fs::read_to_string(&path).unwrap())
+        };
+        for text in
+            ["", "{}", "// only a comment\n", "{ \"actions\": [] }", "{ \"actions\": [ /* none */ ], }", "{ \"theme\": \"dark\" // last\n}"]
+        {
+            let (r, now) = add(text, "A \"name\"", Some("Ctrl+Alt+K"));
+            assert_eq!(r, Ok(()), "{text:?}");
+            for c in ["// only a comment", "/* none */", "// last"].iter().filter(|c| text.contains(**c)) {
+                assert!(now.contains(c), "lost {c} in {now}");
+            }
+            let s = Settings::from_text(path.clone(), now);
+            assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+            let c = Chord::parse("ctrl+alt+k").unwrap();
+            let found = s.actions.lookup(c.mods, &[c.key]).unwrap();
+            assert_eq!(found.name, "A \"name\"");
+            assert!(matches!(&found.body, Body::Run(a) if a.str("input") == Some("echo \"hé\" \\ \u{1b}[A\r")));
+        }
+        for (text, keys) in [("{", None), ("{ \"actions\": {} }", None), ("{ \"actions\": 3 }", None), ("{}", Some("ctrl+nope"))] {
+            let (r, now) = add(text, "x", keys);
+            assert!(r.is_err() && now == text, "{text:?}: {r:?} {now:?}");
+        }
+        // Edited by someone else since it was read
+        let mut s = Settings::from_text(path.clone(), "{}".into());
+        std::fs::write(&path, "{ \"theme\": \"light\" }").unwrap();
+        assert!(s.add_snippet("x", "ls", None).is_err());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("ls"));
     }
 
     #[test]
