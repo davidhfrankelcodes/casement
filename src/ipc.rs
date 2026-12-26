@@ -27,6 +27,8 @@ pub struct Window {
     pub name: String,
     /// Of the tab in front.
     pub title: String,
+    /// Only there for one command, so nothing else should be opened in it.
+    pub temporary: bool,
     focused: u64,
     sock: PathBuf,
 }
@@ -40,7 +42,7 @@ impl Window {
     }
     #[cfg(test)]
     pub fn example(id: u64, name: &str, title: &str) -> Self {
-        Window { id, name: name.into(), title: title.into(), focused: 0, sock: format!("/x/{}.sock", id + 100).into() }
+        Window { id, name: name.into(), title: title.into(), temporary: false, focused: 0, sock: format!("/x/{}.sock", id + 100).into() }
     }
 }
 
@@ -63,6 +65,7 @@ pub fn windows() -> Vec<Window> {
             id: v["id"].as_u64().unwrap_or(0),
             name: v["name"].as_str().unwrap_or("").into(),
             title: v["title"].as_str().unwrap_or("").into(),
+            temporary: v["temporary"] == true,
             focused: v["focused"].as_u64().unwrap_or(0),
             sock,
         });
@@ -153,13 +156,14 @@ pub struct Server {
     pub id: u64,
     pub name: String,
     pub title: String,
+    pub temporary: bool,
     focused: u64,
     base: PathBuf,
     pub inbox: Arc<Mutex<Vec<Message>>>,
 }
 
 impl Server {
-    pub fn start(name: String, wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
+    pub fn start(name: String, temporary: bool, wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
         let d = dir();
         std::fs::create_dir_all(&d)?;
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
@@ -189,7 +193,7 @@ impl Server {
                 };
             }
         });
-        let mut s = Server { id, name, title: String::new(), focused: 0, base, inbox };
+        let mut s = Server { id, name, title: String::new(), temporary, focused: 0, base, inbox };
         s.announce();
         Ok(s)
     }
@@ -201,7 +205,8 @@ impl Server {
     }
 
     pub fn write(&self) {
-        let info = json!({ "id": self.id, "name": self.name, "title": self.title, "focused": self.focused }).to_string();
+        let info = json!({ "id": self.id, "name": self.name, "title": self.title, "temporary": self.temporary, "focused": self.focused })
+            .to_string();
         // Others may be reading it, and would take half a file for a window that isn't there
         let new = self.base.with_extension("new");
         let _ = std::fs::write(&new, info).and_then(|()| std::fs::rename(&new, self.base.with_extension("json")));
@@ -226,6 +231,7 @@ mod tests {
             id: 1,
             name: "a name".into(),
             title: String::new(),
+            temporary: false,
             focused: 0,
             base: tmp.path().join("1"),
             inbox: Default::default(),

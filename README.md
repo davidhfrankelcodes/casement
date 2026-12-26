@@ -112,6 +112,21 @@ Same shape as `wt`:
 
 `sashlight --help` has the full list.
 
+## As the default terminal
+
+Many desktops and launchers start programs that need a terminal with
+[xdg-terminal-exec](https://github.com/Vladimir-csp/xdg-terminal-exec). To have it use Sashlight, put
+this on the first line of `~/.config/xdg-terminals.list`:
+
+    sashlight.desktop
+
+Others have a setting for it, or use `$TERMINAL`. What they need is `-e`, as in most terminals:
+
+    sashlight --title Monitor -e htop -d 5
+
+That opens a window for this command alone, which closes when it ends (`--hold` keeps it open). These
+windows aren't restored later, and new tabs don't go there. `--app-id` sets what window rules see.
+
 ## Quake mode
 
 `sashlight --quake` drops a terminal down over the top half of the screen you're on, and hides it

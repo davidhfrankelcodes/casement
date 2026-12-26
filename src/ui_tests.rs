@@ -1459,6 +1459,21 @@ fn state_icons_are_shown_in_tabs() {
 }
 
 #[test]
+fn commands_close_when_they_end_unless_told_not_to() {
+    let mut u = start(json!({}));
+    let tabs = |u: &mut Ui| u.app().tabs.len();
+    u.run("newTab", json!({ "commandline": "sh -c 'exit 3'", "closeOnExit": "always" }));
+    u.until("the tab to close", |a| a.tabs.len() == 1);
+    u.run("newTab", json!({ "commandline": "true", "closeOnExit": "never" }));
+    u.until("the end", |a| a.pane().unwrap().session.exited);
+    assert_eq!(tabs(&mut u), 2);
+    // Or nobody would know why nothing happened
+    u.run("newTab", json!({ "commandline": "no-such-program", "closeOnExit": "always" }));
+    u.see("could not start");
+    assert_eq!(tabs(&mut u), 3);
+}
+
+#[test]
 fn draws_images() {
     let mut u = start(json!({}));
     u.see("$");

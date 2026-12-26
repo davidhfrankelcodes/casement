@@ -9,6 +9,11 @@ Terminal=false
 Categories=System;TerminalEmulator;
 Keywords=shell;prompt;command;commandline;
 StartupWMClass=sashlight
+X-TerminalArgExec=-e
+X-TerminalArgTitle=--title=
+X-TerminalArgAppId=--app-id=
+X-TerminalArgDir=--working-directory=
+X-TerminalArgHold=--hold
 Actions=new-window;
 
 [Desktop Action new-window]

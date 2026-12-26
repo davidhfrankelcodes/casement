@@ -17,6 +17,11 @@ Options:
       --quake              Show or hide the drop-down window (bind this to a key)
       --pos <x,y>          Window position (X11 only; Wayland doesn't allow it)
       --size <cols,rows>   Window size in cells
+  -e, --execute <command>  Run a command in a window of its own, with everything that follows as its arguments
+      --hold               With -e: keep the window open when the command ends
+  -T, --title <title>      With -e: the title, until the command sets one
+      --working-directory <dir>
+      --app-id <id>        What the desktop knows the window as, for its rules
   -h, --help               Show this help
   -v, --version            Show the version
 
@@ -55,6 +60,9 @@ pub struct Cli {
     pub quake: bool,
     pub pos: Option<String>,
     pub size: Option<(usize, usize)>,
+    pub app_id: Option<String>,
+    /// A window started by another program, for one thing only. It isn't reopened later.
+    pub temporary: bool,
     /// Empty when no subcommand was given at all.
     pub actions: Vec<Action>,
 }
@@ -125,7 +133,86 @@ pub fn split_words(s: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The way that other programs start any terminal: `-e` with a command, after options that most
+/// terminals have. `None` if this isn't that.
+fn parse_launch(args: &[String], cwd: Option<&str>) -> Option<Result<Cli, String>> {
+    let mut cli = Cli { temporary: true, ..Default::default() };
+    let (mut o, mut hold, mut ours) = (Map::new(), false, false);
+    let mut it = args.iter();
+    let mut command = None;
+    while let Some(a) = it.next() {
+        let (name, attached) = match a.split_once('=').filter(|_| a.starts_with("--")) {
+            Some((n, v)) => (n, Some(v.to_string())),
+            None => (a.as_str(), None),
+        };
+        ours |= attached.is_some();
+        match (name, &attached) {
+            ("-e" | "--execute", None) => {
+                command = Some(it.by_ref().cloned().collect::<Vec<_>>());
+                continue;
+            }
+            ("--hold", None) => (hold, ours) = (true, true),
+            ("-M" | "--maximized", None) => cli.maximized = true,
+            ("-F" | "--fullscreen", None) => cli.fullscreen = true,
+            ("-f" | "--focus", None) => cli.focus = true,
+            (
+                "-T"
+                | "--title"
+                | "--app-id"
+                | "--class"
+                | "--working-directory"
+                | "-d"
+                | "--startingDirectory"
+                | "-p"
+                | "--profile"
+                | "-w"
+                | "--window",
+                _,
+            ) => {
+                ours |= matches!(name, "-T" | "--app-id" | "--class" | "--working-directory");
+                let Some(v) = attached.or_else(|| it.next().cloned()) else { return ours.then(|| Err(format!("{name} needs a value"))) };
+                match name {
+                    "-T" | "--title" => drop(o.insert("tabTitle".into(), v.into())),
+                    "--app-id" | "--class" => cli.app_id = Some(v),
+                    "-p" | "--profile" => drop(o.insert("profile".into(), v.into())),
+                    "-w" | "--window" => cli.window = Some(v),
+                    _ => drop(o.insert("startingDirectory".into(), absolute(&v, cwd).into())),
+                }
+            }
+            _ => return None,
+        }
+    }
+    if let Some(words) = command {
+        let line = match &words[..] {
+            [] => return Some(Err("-e needs a command".into())),
+            // Some programs give a line for the shell as one argument
+            [one] if one.contains(|c: char| c.is_whitespace() || ";|&<>$`".contains(c)) && !std::path::Path::new(one).exists() => {
+                format!("/bin/sh -c {}", quote(one))
+            }
+            all => all.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" "),
+        };
+        o.insert("commandline".into(), line.into());
+        o.insert("closeOnExit".into(), if hold { "never" } else { "always" }.into());
+        let program = words[0].split_whitespace().next().unwrap_or("").rsplit('/').next().unwrap_or("");
+        o.entry("tabTitle").or_insert(program.into());
+    } else if !ours {
+        return None;
+    }
+    if let Some(c) = cwd
+        && !o.contains_key("startingDirectory")
+        && !o.contains_key("profile")
+    {
+        o.insert("startingDirectory".into(), c.into());
+    }
+    cli.temporary = cli.window.is_none() && (o.contains_key("commandline") || cli.app_id.is_some());
+    cli.actions.push(Action { name: "newTab".into(), args: o });
+    Some(Ok(cli))
+}
+
 pub fn parse(args: &[String], cwd: Option<&str>) -> Result<Parsed, String> {
+    if let Some(cli) = parse_launch(args, cwd) {
+        return cli.map(Parsed::Run);
+    }
     let mut cli = Cli::default();
     let mut groups: Vec<Vec<String>> = vec![vec![]];
     for a in args {
@@ -339,6 +426,46 @@ mod tests {
         match parse(&split_words(s).unwrap(), Some("/work")).unwrap_or_else(|e| panic!("{s}: {e}")) {
             Parsed::Run(c) => c,
             _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn starting_a_command_as_other_programs_do() {
+        let words = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let go = |a: &[&str]| match parse(&words(a), Some("/work")) {
+            Ok(Parsed::Run(c)) => c,
+            Ok(_) => panic!("{a:?}"),
+            Err(e) => panic!("{a:?}: {e}"),
+        };
+        // Arguments arrive exactly as they were given, even ones that mean something to us
+        let args = ["prog", "a b", ";", "it's", "", "$HOME", "x\\;", "-e", "--title", "nt;", "\n"];
+        let c = go(&[&["-e"], &args[..]].concat());
+        assert!(c.temporary && c.window.is_none() && c.actions.len() == 1);
+        assert_eq!(split_words(c.actions[0].str("commandline").unwrap()).unwrap(), args);
+        assert_eq!(c.actions[0].str("closeOnExit"), Some("always"));
+        assert_eq!((c.actions[0].str("tabTitle"), c.actions[0].str("startingDirectory")), (Some("prog"), Some("/work")));
+
+        for form in [
+            &["--app-id=org.x", "--title=A b", "--working-directory=/tmp", "--hold", "-e", "htop"][..],
+            &["--class", "org.x", "-T", "A b", "-d", "/tmp", "--hold", "--execute", "htop"],
+        ] {
+            let c = go(form);
+            assert_eq!((c.app_id.as_deref(), c.temporary), (Some("org.x"), true));
+            let want = json!({ "action": "newTab", "tabTitle": "A b", "startingDirectory": "/tmp", "commandline": "htop", "closeOnExit": "never" });
+            assert_eq!(c.actions[0].to_json(), want);
+        }
+        // One argument may be a line for the shell
+        let c = go(&["-e", "echo hi; read"]);
+        assert_eq!(split_words(c.actions[0].str("commandline").unwrap()).unwrap(), ["/bin/sh", "-c", "echo hi; read"]);
+        assert_eq!(c.actions[0].str("tabTitle"), Some("echo"));
+        // Just a shell in a folder is like any other window
+        let c = go(&["--working-directory=/tmp"]);
+        assert!(!c.temporary && c.actions[0].str("startingDirectory") == Some("/tmp"));
+        assert_eq!(go(&["-w", "0", "-e", "htop"]).window.as_deref(), Some("0"));
+        // An option of the command isn't ours
+        assert_eq!(go(&["nt", "ls", "-e", "x"]).actions[0].str("commandline"), Some("ls -e x"));
+        for bad in [&["-e"][..], &["--app-id"], &["--hold", "-T"], &["--nope=1", "-e", "x"]] {
+            assert!(parse(&words(bad), None).is_err(), "{bad:?}");
         }
     }
 
