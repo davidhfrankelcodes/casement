@@ -36,7 +36,7 @@ fn in_rules(name: &str) -> String {
 /// Where the window of process `pid` is.
 fn find(clients: &Value, monitors: &Value, pid: u32) -> Option<Place> {
     let w = clients.as_array()?.iter().find(|c| c["pid"] == pid)?;
-    let name = w["workspace"]["name"].as_str().filter(|n| !n.is_empty())?;
+    let name = w["workspace"]["name"].as_str().filter(|n| !n.is_empty() && *n != crate::tray::WORKSPACE)?;
     let m = monitors.as_array().and_then(|l| l.iter().find(|m| m["id"].is_u64() && m["id"] == w["monitor"]));
     Some(Place { workspace: in_rules(name), monitor: m.and_then(|m| Monitor::deserialize(m).ok()) })
 }
@@ -172,6 +172,8 @@ mod tests {
         assert_eq!(on("web").unwrap(), "name:web");
         assert_eq!(on("special:notes").unwrap(), "special:notes");
         assert_eq!(on(""), None);
+        // It isn't where the window belongs
+        assert_eq!(on(crate::tray::WORKSPACE), None);
         assert_eq!(find(&json!([]), &none, 2), None);
         assert_eq!(find(&json!("no"), &none, 2), None);
     }

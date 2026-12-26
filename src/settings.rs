@@ -115,6 +115,8 @@ pub struct Globals {
     pub tab_width_mode: TabWidth,
     pub always_on_top: bool,
     pub auto_hide_window: bool,
+    pub minimize_to_notification_area: bool,
+    pub always_show_notification_icon: bool,
     pub disable_animations: bool,
     pub disabled_profile_sources: Vec<String>,
     pub new_tab_menu: Vec<Value>,

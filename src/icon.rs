@@ -34,7 +34,7 @@ fn fit(img: &RgbaImage, side: u32) -> egui::ColorImage {
 }
 
 /// Draw an SVG at the size it is shown, rather than drawing it once and resizing that.
-fn draw_svg(data: &[u8], side: u32) -> Option<egui::ColorImage> {
+pub fn draw_svg(data: &[u8], side: u32) -> Option<egui::ColorImage> {
     let tree = usvg::Tree::from_data(data, &usvg::Options::default(), &Default::default()).ok()?;
     let k = side as f32 / tree.size().width().max(tree.size().height());
     let scaled = |n: f32| ((n * k).round() as u32).clamp(1, side.max(1));

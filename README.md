@@ -136,6 +136,17 @@ there when you ask by name. Set `autoHideWindow` to hide it when it loses focus.
 This needs Hyprland with a Lua config. On other desktops the window is minimized and restored
 instead, which has not been tested, and Wayland may not allow it to be restored or placed.
 
+## Tray icon
+
+Set `alwaysShowNotificationIcon` for an icon in the tray, one for all windows. Clicking it goes to the
+window you used last, and its menu lists them all. Your desktop needs a tray that supports
+StatusNotifierItem, as most do; GNOME needs an extension.
+
+With `minimizeToNotificationArea`, minimizing a window hides it until you choose it from the icon.
+Hiding needs Hyprland with a Lua config. Tiling compositors don't show the minimize button unless you
+set `windowButtons` to `always`. On other desktops windows are minimized as usual, which has not been
+tested, and Wayland may not let the icon bring them to the front.
+
 ## Shell integration
 
 Prompt marks, "select command output" and pass/fail ticks on the scrollbar need the
@@ -166,8 +177,7 @@ aren't saved: when a window comes back with its text, there is empty space where
 ## Not the same as Windows Terminal
 
 Missing so far: `globalSummon` for windows other than the quake one, custom pixel shaders,
-suggestions other than snippets, JSON fragment extensions, `experimental.colorSelection`, and the
-tray icon.
+suggestions other than snippets, JSON fragment extensions, and `experimental.colorSelection`.
 
 Different on Linux: blur behind a translucent window comes from your compositor;
 Wayland doesn't let a window place itself; each window is its own process.

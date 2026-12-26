@@ -159,6 +159,13 @@ const APPEARANCE: &[Field] = &[
     ),
     Field("alwaysOnTop", "Always on top", "Not every Wayland compositor supports this.", Bool),
     Field("autoHideWindow", "Hide the window when it loses focus", "", Bool),
+    Field("alwaysShowNotificationIcon", "Always show an icon in the tray", "One for all windows. Its menu lists them.", Bool),
+    Field(
+        "minimizeToNotificationArea",
+        "Hide the window in the tray when it is minimized",
+        "Hiding needs Hyprland. Elsewhere it is minimized as usual.",
+        Bool,
+    ),
     Field("disableAnimations", "Disable animations", "Also stops the cursor from blinking.", Bool),
 ];
 
