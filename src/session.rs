@@ -27,8 +27,8 @@ pub type Term = alacritty_terminal::Term<Proxy>;
 
 /// Prompts and command lines are tagged in the grid itself, as private hyperlinks,
 /// so marks follow their text through scrolling, reflow and history eviction.
-const PROMPT: &str = "casement-prompt:";
-const COMMAND: &str = "casement-command:";
+const PROMPT: &str = "sashlight-prompt:";
+const COMMAND: &str = "sashlight-command:";
 
 /// Where the cursor is drawn, and how. `Term::renderable_content` knows too, but it panics when half
 /// of a wide character is left behind in the first column.
@@ -117,7 +117,7 @@ pub struct State {
     unread: Vec<u8>,
 }
 
-/// What a pane showed, kept for the next time Casement starts.
+/// What a pane showed, kept for the next time Sashlight starts.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Saved {
     text: Text,
@@ -291,9 +291,9 @@ impl Session {
         let mut env: HashMap<String, String> = [
             ("TERM", "xterm-256color"),
             ("COLORTERM", "truecolor"),
-            ("TERM_PROGRAM", "casement"),
+            ("TERM_PROGRAM", "sashlight"),
             ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
-            ("CASEMENT_PROFILE_ID", &p.guid),
+            ("SASHLIGHT_PROFILE_ID", &p.guid),
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .into();
@@ -977,7 +977,7 @@ pub mod tests {
     fn runs_programs_and_reports_exit() {
         let s = run("sh -c 'printf \"hi $TERM_PROGRAM $(pwd)\"; exit 3'");
         assert_eq!(wait_exit(&s), Ok(3));
-        assert_eq!(s.text(), "hi casement /\n");
+        assert_eq!(s.text(), "hi sashlight /\n");
         assert_eq!(wait_exit(&run("sh -c 'kill -9 $$'")), Err(9));
         let bad = run("/no/such/program");
         assert_eq!(wait_exit(&bad), Ok(127));

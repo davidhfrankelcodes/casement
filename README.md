@@ -1,6 +1,6 @@
-# Casement
+# Sashlight
 
-[![CI](https://github.com/davidhfrankelcodes/casement/actions/workflows/ci.yml/badge.svg)](https://github.com/davidhfrankelcodes/casement/actions/workflows/ci.yml)
+[![CI](https://github.com/davidhfrankelcodes/sashlight/actions/workflows/ci.yml/badge.svg)](https://github.com/davidhfrankelcodes/sashlight/actions/workflows/ci.yml)
 
 A Linux terminal emulator that works like Windows Terminal: a layered
 `settings.json`, a settings tab that edits it, profiles, tabs, panes and a
@@ -13,17 +13,26 @@ command palette. Written in Rust. Independent, and not affiliated with Microsoft
 ## Install
 
 Download the archive for your machine from
-[Releases](https://github.com/davidhfrankelcodes/casement/releases) and unpack it over `~/.local`:
+[Releases](https://github.com/davidhfrankelcodes/sashlight/releases) and unpack it over `~/.local`:
 
-    tar xzf casement-*-linux-*.tar.gz --strip-components=1 -C ~/.local
+    tar xzf sashlight-*-linux-*.tar.gz --strip-components=1 -C ~/.local
 
 Release builds need glibc 2.39 or newer. To build it yourself with a current stable Rust:
 
     ./install.sh      # builds, then installs to ~/.local
 
+### Coming from Casement
+
+Sashlight was called Casement up to version 0.2. Close its windows, then start Sashlight: it copies
+your settings and takes over the saved windows. Key bindings of your desktop that run `casement` need
+the new name, and so do shell prompts that check `$TERM_PROGRAM`. To remove what is left of Casement:
+
+    rm ~/.local/bin/casement ~/.local/share/applications/casement.desktop
+    rm ~/.local/share/icons/hicolor/scalable/apps/casement.svg
+
 ## Settings
 
-`~/.config/casement/settings.json` is created on first run with a profile for each
+`~/.config/sashlight/settings.json` is created on first run with a profile for each
 shell found in `/etc/shells`. It uses Windows Terminal's names and structure, so
 schemes, actions and most profile settings can be pasted across. Comments are fine,
 and the settings tab keeps them when it saves. Changes apply when the file is saved.
@@ -52,22 +61,22 @@ Terminal does, add `{ "keys": "ctrl+v", "id": "Terminal.PasteFromClipboard" }` t
 
 ## Moving tabs between windows
 
-Drag a tab onto another Casement window, or drop it anywhere else to give it a window of its own.
+Drag a tab onto another Sashlight window, or drop it anywhere else to give it a window of its own.
 Its programs keep running, and its panes and scrollback come along. "Move tab to new window" in the
 tab's menu does the same, as does the `moveTab` action with a `window`: `"new"`, a name or an id.
 
-Both windows have to run the same version of Casement. The settings tab can't be moved.
+Both windows have to run the same version of Sashlight. The settings tab can't be moved.
 
 ## Picking up where you left off
 
-`"firstWindowPreference"` (*When Casement starts* in the settings) decides what Casement opens when none of its windows are open:
+`"firstWindowPreference"` (*When Sashlight starts* in the settings) decides what Sashlight opens when none of its windows are open:
 
 - `"defaultProfile"`: a new tab. This is the default.
 - `"persistedWindowLayout"`: the windows from last time, with their tabs and panes in the same directories.
 - `"persistedLayoutAndContent"`: the same, with the text they showed. Programs are started afresh below it.
 
 The text is saved when the window closes, and about once a minute while it changes in case it never
-gets to. It is kept in `~/.local/state/casement/`, unencrypted but readable only by you, up to
+gets to. It is kept in `~/.local/state/sashlight/`, unencrypted but readable only by you, up to
 10,000 lines of history per pane. Choosing another option deletes it.
 
 The windows from last time are the last one you closed, any closed within ten seconds before it (so
@@ -80,20 +89,20 @@ to the workspaces they were on. Elsewhere, your compositor decides where they ap
 
 Same shape as `wt`:
 
-    casement -w 0 new-tab -p Bash -d ~/src \; split-pane -V -s 0.3 htop
+    sashlight -w 0 new-tab -p Bash -d ~/src \; split-pane -V -s 0.3 htop
 
-`casement --help` has the full list.
+`sashlight --help` has the full list.
 
 ## Quake mode
 
-`casement --quake` drops a terminal down over the top half of the screen you're on, and hides it
+`sashlight --quake` drops a terminal down over the top half of the screen you're on, and hides it
 again the next time. Bind it to a key in your desktop's settings. In Hyprland's `hyprland.lua`:
 
 ```lua
-hl.bind("SUPER + F12", hl.dsp.exec_cmd("casement --quake"))
+hl.bind("SUPER + F12", hl.dsp.exec_cmd("sashlight --quake"))
 ```
 
-It is a window named `_quake`, so `casement -w _quake nt htop` opens a tab in it. New tabs only go
+It is a window named `_quake`, so `sashlight -w _quake nt htop` opens a tab in it. New tabs only go
 there when you ask by name. Set `autoHideWindow` to hide it when it loses focus.
 
 This needs Hyprland with a Lua config. On other desktops the window is minimized and restored
@@ -105,16 +114,16 @@ Prompt marks, "select command output" and pass/fail ticks on the scrollbar need 
 shell to say where prompts are (OSC 133). For bash:
 
 ```bash
-if [ "$TERM_PROGRAM" = casement ]; then
-  __casement_prompt() { local e=$?; printf '\e]133;D;%s\a\e]7;file://%s%s\a' "$e" "$HOSTNAME" "$PWD"; return $e; }
-  PROMPT_COMMAND="__casement_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+if [ "$TERM_PROGRAM" = sashlight ]; then
+  __sashlight_prompt() { local e=$?; printf '\e]133;D;%s\a\e]7;file://%s%s\a' "$e" "$HOSTNAME" "$PWD"; return $e; }
+  PROMPT_COMMAND="__sashlight_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
   PS1='\[\e]133;A\a\]'$PS1'\[\e]133;B\a\]'
   PS0='\e]133;C\a'$PS0
 fi
 ```
 
 Starship rebuilds `PS1` before every prompt, so with it these `PS1` marks are lost and
-Casement falls back to marking the line where you press Enter only if no OSC 133 arrives at all.
+Sashlight falls back to marking the line where you press Enter only if no OSC 133 arrives at all.
 Leave the snippet out in that case.
 
 ## Not the same as Windows Terminal
@@ -130,7 +139,7 @@ Wayland doesn't let a window place itself; each window is its own process.
 
     cargo run
     cargo test                                   # includes headless UI tests
-    CASEMENT_SHOTS=/some/dir cargo test ui_tests # also saves a screenshot from each
+    SASHLIGHT_SHOTS=/some/dir cargo test ui_tests # also saves a screenshot from each
 
 The UI tests render through Vulkan. Without a GPU, install a software driver
 (`mesa-vulkan-drivers` on Ubuntu, `vulkan-swrast` on Arch). CI runs `cargo fmt --check`,

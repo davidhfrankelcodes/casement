@@ -184,7 +184,7 @@ mod tests {
                 assert_eq!(*c, if i % w < w / 2 { Color32::RED } else { Color32::TRANSPARENT }, "{side} {i}");
             }
         }
-        assert!(load(include_bytes!("../assets/casement.svg"), 24).is_some());
+        assert!(load(include_bytes!("../assets/sashlight.svg"), 24).is_some());
         assert!(load(b"not an image", 24).is_none() && load(b"<svg", 24).is_none());
     }
 

@@ -1,13 +1,13 @@
-//! `wt`-compatible command line: `casement [window options] [subcommand [options]] [; subcommand ...]`.
+//! `wt`-compatible command line: `sashlight [window options] [subcommand [options]] [; subcommand ...]`.
 
 use crate::actions::Action;
 use serde_json::{Map, Value, json};
 
 pub const HELP: &str = "\
-Casement, a terminal for Linux in the style of Windows Terminal
+Sashlight, a terminal for Linux in the style of Windows Terminal
 
-Usage: casement [options] [command [command options]] [; command ...]
-Separate commands with a ';' argument. In a shell, quote it: casement nt \\; sp -V
+Usage: sashlight [options] [command [command options]] [; command ...]
+Separate commands with a ';' argument. In a shell, quote it: sashlight nt \\; sp -V
 
 Options:
   -w, --window <id|name>   Run in a window: 0 = last used, new or -1 = a new one, or any name
@@ -145,7 +145,7 @@ pub fn parse(args: &[String], cwd: Option<&str>) -> Result<Parsed, String> {
                 };
                 match a {
                     "-h" | "--help" | "/?" => return Ok(Parsed::Print(HELP.into())),
-                    "-v" | "--version" => return Ok(Parsed::Print(format!("casement {}\n", env!("CARGO_PKG_VERSION")))),
+                    "-v" | "--version" => return Ok(Parsed::Print(format!("sashlight {}\n", env!("CARGO_PKG_VERSION")))),
                     "-w" | "--window" => cli.window = Some(val(&mut it)?),
                     "-M" | "--maximized" => cli.maximized = true,
                     "-F" | "--fullscreen" => cli.fullscreen = true,
@@ -278,10 +278,15 @@ fn absolute(d: &str, cwd: Option<&str>) -> String {
     }
 }
 
+/// Whether a command line starts with the program itself, by any name it goes or went by.
+fn is_program(word: &str) -> bool {
+    ["wt", "sashlight", "casement"].contains(&word)
+}
+
 /// Parse a `wt` action's command line.
 pub fn parse_line(line: &str) -> Result<Vec<Action>, String> {
     let words = split_words(line)?;
-    let skip = usize::from(words.first().is_some_and(|w| w == "wt" || w == "casement"));
+    let skip = usize::from(words.first().is_some_and(|w| is_program(w)));
     match parse(&words[skip..], None)? {
         Parsed::Run(c) if c.actions.is_empty() => Ok(vec![Action::simple("newTab")]),
         Parsed::Run(c) => Ok(c.actions),
@@ -292,7 +297,7 @@ pub fn parse_line(line: &str) -> Result<Vec<Action>, String> {
 /// The arguments in a `wt` action's command line, if it says which window it is for.
 pub fn for_window(line: &str) -> Option<Vec<String>> {
     let mut words = split_words(line).ok()?;
-    if words.first().is_some_and(|w| w == "wt" || w == "casement") {
+    if words.first().is_some_and(|w| is_program(w)) {
         words.remove(0);
     }
     matches!(parse(&words, None), Ok(Parsed::Run(c)) if c.window.is_some() || c.quake).then_some(words)
@@ -347,6 +352,7 @@ mod tests {
     #[test]
     fn lines_can_be_meant_for_another_window() {
         assert_eq!(for_window("wt -w new nt -p 'a b'").unwrap(), ["-w", "new", "nt", "-p", "a b"]);
+        assert!(for_window("sashlight --quake").is_some());
         assert!(for_window("casement --quake").is_some());
         assert!(for_window("nt htop -w 3").is_none() && for_window("-w").is_none() && for_window("").is_none());
     }

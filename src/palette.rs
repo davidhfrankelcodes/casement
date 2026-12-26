@@ -157,7 +157,7 @@ impl Palette {
                         ui.strong(name);
                     }
                     let hint = match &self.mode {
-                        Mode::Root => "Type > for commands, or a casement command line",
+                        Mode::Root => "Type > for commands, or a sashlight command line",
                         Mode::Menu(..) => "Type to filter",
                         Mode::Tabs => "Type a tab name...",
                     };

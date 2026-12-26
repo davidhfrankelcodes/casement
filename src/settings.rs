@@ -403,25 +403,25 @@ fn resolve_profile(raw: Value, warnings: &mut Vec<String>) -> Profile {
 }
 
 pub fn config_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("CASEMENT_CONFIG_DIR") {
+    if let Some(d) = std::env::var_os("SASHLIGHT_CONFIG_DIR") {
         return d.into();
     }
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".config"))
-        .join("casement")
+        .join("sashlight")
 }
 
 pub fn state_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("CASEMENT_CONFIG_DIR") {
+    if let Some(d) = std::env::var_os("SASHLIGHT_CONFIG_DIR") {
         return d.into();
     }
     std::env::var_os("XDG_STATE_HOME")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".local/state"))
-        .join("casement")
+        .join("sashlight")
 }
 
 pub fn home() -> PathBuf {
@@ -467,6 +467,7 @@ pub fn expand(s: &str) -> String {
 }
 
 pub fn guid_for(name: &str) -> String {
+    // From before the program was renamed. Changing it would give every generated profile a twin
     format!("{{{}}}", uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, format!("casement:{name}").as_bytes()))
 }
 
@@ -489,7 +490,7 @@ fn generated_profiles() -> Vec<Value> {
             "pwsh" => "PowerShell".into(),
             b => b[..1].to_uppercase() + &b[1..],
         };
-        out.push(json!({ "guid": guid_for(base), "name": name, "commandline": line, "source": "Casement.Shells", "hidden": false }));
+        out.push(json!({ "guid": guid_for(base), "name": name, "commandline": line, "source": "Sashlight.Shells", "hidden": false }));
     }
     out
 }
@@ -497,7 +498,7 @@ fn generated_profiles() -> Vec<Value> {
 fn first_run_text(profiles: &[Value]) -> String {
     let list = serde_json::to_string_pretty(profiles).unwrap().replace('\n', "\n        ");
     format!(
-        r#"// Casement settings. Changes are picked up as soon as you save.
+        r#"// Sashlight settings. Changes are picked up as soon as you save.
 // Anything you leave out comes from the built-in defaults (ctrl+alt+, to view them).
 {{
     "defaultProfile": {},
@@ -550,7 +551,9 @@ impl Settings {
 
     /// Append shells installed since last time. Ones the user deleted stay deleted.
     fn add_new_generated(&mut self, generated: &[Value]) {
-        if !self.warnings.is_empty() || self.globals.disabled_profile_sources.iter().any(|s| s == "Casement.Shells") {
+        if !self.warnings.is_empty()
+            || self.globals.disabled_profile_sources.iter().any(|s| s == "Sashlight.Shells" || s == "Casement.Shells")
+        {
             return;
         }
         let known = crate::state::load().generated_profiles;
@@ -939,6 +942,11 @@ mod tests {
         std::fs::write(&p, "{ \"theme\": \"light\" }").unwrap();
         assert!(s.save(json!({ "copyOnSelect": true })).is_err());
         assert!(std::fs::read_to_string(&p).unwrap().contains("light"));
+    }
+
+    #[test]
+    fn generated_profiles_keep_their_ids() {
+        assert_eq!(guid_for("bash"), "{2a848fba-174c-5c18-8835-f4b7c4b4697e}");
     }
 
     #[test]

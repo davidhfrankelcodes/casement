@@ -1,4 +1,4 @@
-//! Casement: a Linux terminal in the style of Windows Terminal.
+//! Sashlight: a Linux terminal in the style of Windows Terminal.
 
 mod actions;
 mod app;
@@ -13,6 +13,7 @@ mod palette;
 mod pane;
 mod place;
 mod quake;
+mod rename;
 mod session;
 mod settings;
 mod settings_ui;
@@ -35,7 +36,7 @@ use std::sync::Arc;
 fn main() -> ExitCode {
     let adopted = match transfer::receive_from_parent() {
         Some(Err(e)) => {
-            eprintln!("casement: could not take over the tab: {e}");
+            eprintln!("sashlight: could not take over the tab: {e}");
             return ExitCode::FAILURE;
         }
         Some(Ok(a)) => Some(a),
@@ -50,14 +51,14 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            eprintln!("casement: {e}");
+            eprintln!("sashlight: {e}");
             return ExitCode::from(2);
         }
     };
     // Actions handed over by the window that launched us
-    if let Ok(t) = std::env::var("CASEMENT_STARTUP") {
+    if let Ok(t) = std::env::var("SASHLIGHT_STARTUP") {
         // Safe: nothing else is running yet
-        unsafe { std::env::remove_var("CASEMENT_STARTUP") };
+        unsafe { std::env::remove_var("SASHLIGHT_STARTUP") };
         if let Ok(Value::Array(a)) = serde_json::from_str(&t) {
             cli.actions.extend(a.iter().filter_map(|v| Action::from_json(v).ok()));
         }
@@ -67,6 +68,7 @@ fn main() -> ExitCode {
         // Safe, as above
         unsafe { std::env::remove_var(app::RESTORE_ENV) };
     }
+    rename::bring_over();
     let settings = settings::Settings::load();
 
     if cli.quake {
@@ -90,7 +92,7 @@ fn main() -> ExitCode {
             let actions = if cli.actions.is_empty() { vec![Action::simple("newTab")] } else { cli.actions.clone() };
             match ipc::send(&w, &actions) {
                 Ok(()) => return ExitCode::SUCCESS,
-                Err(e) => eprintln!("casement: window {} didn't answer ({e}), opening a new one", w.id),
+                Err(e) => eprintln!("sashlight: window {} didn't answer ({e}), opening a new one", w.id),
             }
         }
         ipc::Target::New(n) => name = n,
@@ -98,7 +100,7 @@ fn main() -> ExitCode {
     match run(settings, cli, name, adopted, restore) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("casement: could not open a window: {e}");
+            eprintln!("sashlight: could not open a window: {e}");
             ExitCode::FAILURE
         }
     }
@@ -121,7 +123,7 @@ fn summon(w: &ipc::Window, cli: &cli::Cli) -> ExitCode {
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("casement: quake window: {e}");
+            eprintln!("sashlight: quake window: {e}");
             ExitCode::FAILURE
         }
     }
@@ -143,8 +145,8 @@ fn run(
     let px = settings.default_profile().font.size * 96.0 / 72.0;
     let size = egui::vec2(cols as f32 * px * 0.6 + 16.0, rows as f32 * px * 1.32 + 16.0 + app::TAB_BAR);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Casement")
-        .with_app_id("casement")
+        .with_title("Sashlight")
+        .with_app_id("sashlight")
         .with_inner_size(size)
         .with_min_inner_size([240.0, 120.0])
         .with_transparent(true)
@@ -162,7 +164,7 @@ fn run(
     {
         match place::prepare(id, &ws) {
             Ok(()) => viewport = viewport.with_title(place::title(id)),
-            Err(e) => eprintln!("casement: could not open the window where it was: {e}"),
+            Err(e) => eprintln!("sashlight: could not open the window where it was: {e}"),
         }
     }
     if g.always_on_top {
@@ -174,7 +176,7 @@ fn run(
         if quake::on_hyprland()
             && let Err(e) = quake::prepare()
         {
-            eprintln!("casement: quake window: {e}");
+            eprintln!("sashlight: quake window: {e}");
         }
     }
     let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, persist_window: false, ..Default::default() };
@@ -182,12 +184,12 @@ fn run(
     let app_bridge = bridge.clone();
     let event_loop = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build()?;
     let inner = eframe::create_native(
-        "casement",
+        "sashlight",
         options,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
             let server = ipc::Server::start(name, move || ctx.request_repaint())
-                .inspect_err(|e| eprintln!("casement: other instances can't reach this window: {e}"))
+                .inspect_err(|e| eprintln!("sashlight: other instances can't reach this window: {e}"))
                 .ok();
             let (tab, confirm) = adopted.unzip();
             let origin = tab.map(Origin::Tab).or(restore.map(Origin::Window)).unwrap_or(Origin::Nothing);

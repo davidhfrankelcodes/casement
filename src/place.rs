@@ -70,13 +70,13 @@ impl Tracker {
 
 /// The title a window has until it is on screen, for its rule to recognize it by.
 pub fn title(id: &str) -> String {
-    format!("Casement {id}")
+    format!("Sashlight {id}")
 }
 
 fn rule(id: &str, workspace: &str, on: bool) -> String {
     // Rust's escapes in strings are also Lua's
     let ws = format!("{workspace} silent");
-    let (name, title) = (format!("casement-{id}"), format!("^{}$", title(id)));
+    let (name, title) = (format!("sashlight-{id}"), format!("^{}$", title(id)));
     format!(
         "hl.window_rule({{ name = {name:?}, enabled = {on}, match = {{ initial_title = {title:?} }}, workspace = {ws:?}, no_initial_focus = true }})"
     )
@@ -90,7 +90,7 @@ pub fn prepare(id: &str, workspace: &str) -> Result<(), String> {
 /// The window is there, so its rule has done its job.
 pub fn done(id: &str, workspace: &str) {
     let rule = rule(id, workspace, false);
-    std::thread::spawn(move || eval(&rule).inspect_err(|e| eprintln!("casement: {e}")));
+    std::thread::spawn(move || eval(&rule).inspect_err(|e| eprintln!("sashlight: {e}")));
 }
 
 #[cfg(test)]

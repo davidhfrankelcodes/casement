@@ -1,16 +1,16 @@
 [Desktop Entry]
 Type=Application
-Name=Casement
+Name=Sashlight
 GenericName=Terminal
 Comment=A terminal with tabs, panes and a settings.json
-Exec=casement
-Icon=casement
+Exec=sashlight
+Icon=sashlight
 Terminal=false
 Categories=System;TerminalEmulator;
 Keywords=shell;prompt;command;commandline;
-StartupWMClass=casement
+StartupWMClass=sashlight
 Actions=new-window;
 
 [Desktop Action new-window]
 Name=New Window
-Exec=casement -w new
+Exec=sashlight -w new
