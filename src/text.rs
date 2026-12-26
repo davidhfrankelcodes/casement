@@ -12,6 +12,9 @@ use alacritty_terminal::vte::ansi::{Color, CursorShape as AnsiCursor, NamedColor
 use cosmic_text::{
     Attrs, Buffer, CacheKey, Family, FeatureTag, FontFeatures, FontSystem, Metrics, Shaping, Style, SwashCache, SwashContent, Weight, Wrap,
 };
+use eframe::egui::epaint::text::{
+    FallbackRequest, FontInsert, FontPriority, GlyphBitmap, GlyphRasterizer, RasterizedGlyph, has_emoji_presentation,
+};
 use eframe::egui::{self, Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -78,6 +81,59 @@ fn system_monospace() -> Option<String> {
     (!s.trim().is_empty()).then(|| s.trim().to_string())
 }
 
+fn shape(fs: &mut FontSystem, text: &str, family: Family, size: f32) -> Option<cosmic_text::LayoutGlyph> {
+    let mut buf = Buffer::new(fs, Metrics::new(size, size * 1.25));
+    buf.set_text(text, &Attrs::new().family(family), Shaping::Advanced, None);
+    buf.shape_until_scroll(fs, false);
+    buf.layout_runs().next()?.glyphs.first().filter(|g| g.glyph_id != 0).cloned()
+}
+
+/// egui can't draw the glyphs of these, which are pictures.
+fn is_emoji_font(f: &cosmic_text::fontdb::FaceInfo) -> bool {
+    f.families.iter().any(|f| f.0.contains("Emoji"))
+}
+
+fn fallback_font(fs: &mut FontSystem, cluster: &str) -> Option<FontInsert> {
+    if has_emoji_presentation(cluster) {
+        return None;
+    }
+    let mut id =
+        shape(fs, cluster, Family::SansSerif, 16.0).map(|g| g.font_id).filter(|id| fs.db().face(*id).is_some_and(|f| !is_emoji_font(f)));
+    if id.is_none() {
+        // Symbols like \u{2733} are also emoji, but meant as text here
+        let c = cluster.chars().next()?;
+        let mut faces: Vec<_> = fs.db().faces().filter(|f| !is_emoji_font(f) && f.style == Style::Normal).collect();
+        faces.sort_by_cached_key(|f| {
+            let name = f.families.first().map_or("", |f| &f.0);
+            (!name.contains("Symbols"), !name.contains("Sans"), f.weight.0.abs_diff(400), name.to_string())
+        });
+        let faces: Vec<_> = faces.iter().map(|f| (f.id, f.weight)).collect();
+        id = faces.into_iter().find(|(id, w)| fs.get_font(*id, *w).is_some_and(|f| f.as_swash().charmap().map(c) != 0)).map(|f| f.0);
+    }
+    let id = id?;
+    let name = fs.db().face(id)?.post_script_name.clone();
+    let (bytes, index) = fs.db().with_face_data(id, |d, i| (d.to_vec(), i))?;
+    Some(FontInsert::new(&name, egui::FontData { index, ..egui::FontData::from_owned(bytes) }, vec![]))
+}
+
+fn color_pixels(data: &[u8]) -> Vec<Color32> {
+    data.as_chunks::<4>().0.iter().map(|p| Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3])).collect()
+}
+
+fn draw_emoji(fs: &mut FontSystem, cluster: &str, size: f32) -> Option<RasterizedGlyph> {
+    // Others may have it without color
+    let family = fs.db().faces().find(|f| is_emoji_font(f))?.families.first()?.0.clone();
+    let g = shape(fs, cluster, Family::Name(&family), size)?;
+    let img = SwashCache::new().get_image_uncached(fs, g.physical((0.0, 0.0), 1.0).cache_key)?;
+    if !matches!(img.content, SwashContent::Color) {
+        return None;
+    }
+    let p = img.placement;
+    let image = egui::ColorImage::new([p.width as usize, p.height as usize], color_pixels(&img.data));
+    let bitmap = GlyphBitmap { image, offset_px: egui::vec2(p.left as f32, -p.top as f32), is_color: true };
+    Some(RasterizedGlyph { bitmap, advance_px: g.w })
+}
+
 impl Engine {
     pub fn new() -> Self {
         let mut fs = FontSystem::new();
@@ -115,24 +171,20 @@ impl Engine {
         self.fs.db().with_face_data(id, |d, i| (d.to_vec(), i))
     }
 
-    /// Finds fonts for what egui's own text can't show, such as Japanese in the title of a tab.
-    pub fn fallback(
-        &self,
-    ) -> impl Fn(&egui::epaint::text::FallbackRequest<'_>) -> Option<egui::epaint::text::FontInsert> + Send + Sync + 'static {
-        let fs = Mutex::new(FontSystem::new_with_locale_and_db(self.fs.locale().into(), self.fs.db().clone()));
-        move |r| {
-            let mut fs = fs.lock().unwrap();
-            let mut buf = Buffer::new(&mut fs, Metrics::new(16.0, 20.0));
-            buf.set_text(r.cluster, &Attrs::new().family(Family::SansSerif), Shaping::Advanced, None);
-            buf.shape_until_scroll(&mut fs, false);
-            let id = buf.layout_runs().next()?.glyphs.first().filter(|g| g.glyph_id != 0)?.font_id;
-            let face = fs.db().face(id)?;
-            // egui can't draw glyphs that are pictures
-            let name = face.families.first().map(|f| f.0.clone()).filter(|n| !n.contains("Emoji"))?;
-            let (bytes, index) = fs.db().with_face_data(id, |d, i| (d.to_vec(), i))?;
-            let data = egui::FontData { index, ..egui::FontData::from_owned(bytes) };
-            Some(egui::epaint::text::FontInsert::new(&format!("{name} {}", face.post_script_name), data, vec![]))
-        }
+    /// Have egui's own text find what its fonts don't have, such as Japanese or emoji in the title of a tab.
+    pub fn add_fallbacks(&self, ctx: &egui::Context) {
+        let fs = Arc::new(Mutex::new(FontSystem::new_with_locale_and_db(self.fs.locale().into(), self.fs.db().clone())));
+        let (first, last) = (fs.clone(), fs.clone());
+        ctx.add_font_provider(Arc::new(move |r: &FallbackRequest<'_>| fallback_font(&mut fs.lock().unwrap(), r.cluster)));
+        // Fonts found for something else may have emoji too, without color
+        let emoji = GlyphRasterizer::new("sashlight::emoji", move |r| {
+            has_emoji_presentation(r.cluster).then(|| draw_emoji(&mut first.lock().unwrap(), r.cluster, r.font_size_px))?
+        });
+        ctx.add_glyph_rasterizer(emoji.with_priority(FontPriority::Highest));
+        // Better a picture of a symbol than none
+        ctx.add_glyph_rasterizer(GlyphRasterizer::new("sashlight::symbols", move |r| {
+            draw_emoji(&mut last.lock().unwrap(), r.cluster, r.font_size_px)
+        }));
     }
 
     pub fn monospace_family(&self) -> &str {
@@ -276,9 +328,7 @@ impl Engine {
         let color = matches!(img.content, SwashContent::Color);
         let pixels: Vec<Color32> = match img.content {
             SwashContent::Mask => img.data.iter().map(|&a| Color32::from_rgba_premultiplied(a, a, a, a)).collect(),
-            SwashContent::Color => {
-                img.data.as_chunks::<4>().0.iter().map(|p| Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3])).collect()
-            }
+            SwashContent::Color => color_pixels(&img.data),
             SwashContent::SubpixelMask => {
                 img.data.as_chunks::<4>().0.iter().map(|p| Color32::from_rgba_premultiplied(p[1], p[1], p[1], p[1])).collect()
             }
@@ -822,6 +872,25 @@ fn xterm_table(base: &[Rgb; 16]) -> Vec<Rgb> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emoji_are_pictures_and_symbols_are_text() {
+        let mut fs = FontSystem::new();
+        for c in ["🤖", "✅", "🟢", "👨\u{200d}👩\u{200d}👧", "🇺🇸", "❤\u{fe0f}"] {
+            assert!(fallback_font(&mut fs, c).is_none(), "{c}");
+            let g = draw_emoji(&mut fs, c, 20.0).unwrap_or_else(|| panic!("no picture of {c}"));
+            let [w, h] = g.bitmap.image.resolution();
+            assert!(g.bitmap.is_color && w.max(h) >= 10 && w.max(h) <= 40 && g.advance_px > 10.0, "{c}: {w}x{h}, {}", g.advance_px);
+            assert!(g.bitmap.image.pixels().iter().any(|p| p.a() == 255), "{c}");
+        }
+        for c in ["✳", "✻", "日", "⚠"] {
+            let f = fallback_font(&mut fs, c).unwrap_or_else(|| panic!("no font for {c}"));
+            assert!(!f.name.contains("Emoji"), "{c} is from {}", f.name);
+        }
+        // Nothing has these
+        assert!(fallback_font(&mut fs, "\u{10fffd}").is_none() && fallback_font(&mut fs, "").is_none());
+        assert!(draw_emoji(&mut fs, "a", 20.0).is_none() && draw_emoji(&mut fs, "", 20.0).is_none());
+    }
 
     #[test]
     fn xterm_colors() {

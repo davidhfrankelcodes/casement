@@ -246,12 +246,15 @@ impl App {
                 left += ICON_STEP;
             }
             let t = &self.tabs[i];
-            for (on, icon) in
-                [(t.bell, "🔔"), (t.zoomed, "🔍"), (t.broadcast, "📡"), (t.panes.get(&t.focus).is_some_and(|p| p.read_only), "🔒")]
-            {
+            for (on, icon) in [
+                (t.bell, "🔔\u{fe0e}"),
+                (t.zoomed, "🔍\u{fe0e}"),
+                (t.broadcast, "📡"),
+                (t.panes.get(&t.focus).is_some_and(|p| p.read_only), "🔒\u{fe0e}"),
+            ] {
                 if on && w > 80.0 {
                     painter.text(pos2(left, r.center().y), Align2::LEFT_CENTER, icon, FontId::proportional(11.0), fg);
-                    left += 16.0;
+                    left += 18.0;
                 }
             }
 

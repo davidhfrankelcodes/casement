@@ -1148,5 +1148,5 @@ fn install_fonts(ctx: &egui::Context, e: &Engine) {
         f.families.entry(egui::FontFamily::Proportional).or_default().push("term".into());
     }
     ctx.set_fonts(f);
-    ctx.add_font_provider(Arc::new(e.fallback()));
+    e.add_fallbacks(ctx);
 }

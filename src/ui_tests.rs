@@ -1361,6 +1361,101 @@ fn titles_can_be_in_any_script() {
         h.run_steps(3);
     };
     title("日本語 中文 한국어");
+    // Also emoji, and symbols that are both text and emoji, as Claude Code has in its title
+    for c in "✳⠂✢✶✻✽·◐⏸⏺⚠🟢🤖✅❌⏳→".chars() {
+        title(c.to_string().leak());
+    }
+}
+
+fn set_shell(u: &mut Ui, over: Value) {
+    let mut v: Value = serde_json::from_str(&u.app().settings.text).unwrap();
+    crate::settings::merge(&mut v["profiles"]["list"][0], &over);
+    let s = Settings::from_text(u.app().settings.path.clone(), v.to_string());
+    let ctx = u.h.ctx.clone();
+    u.app().apply_settings(&ctx, s);
+    u.steps(1);
+}
+
+#[test]
+fn titles_follow_programs_unless_told_not_to() {
+    let mut u = start(json!({}));
+    let title = |u: &mut Ui| u.app().tab().unwrap().title();
+    assert_eq!(title(&mut u), "Shell");
+    u.type_line(r"printf '\e]0;✳ first\a'");
+    u.until("the program's title", |a| a.tab().unwrap().title() == "✳ first");
+    // Changing the settings works on open tabs, and loses nothing
+    set_shell(&mut u, json!({ "suppressApplicationTitle": true, "tabTitle": "fixed" }));
+    assert_eq!(title(&mut u), "fixed");
+    u.type_line(r"printf '\e]2;🤖 second\a'; echo se''nt");
+    u.see("sent");
+    assert_eq!(title(&mut u), "fixed");
+    set_shell(&mut u, json!({ "suppressApplicationTitle": false }));
+    assert_eq!(title(&mut u), "🤖 second");
+    // An empty title goes back to the profile's
+    u.type_line(r"printf '\e]0;\a'");
+    u.until("the profile's title", |a| a.tab().unwrap().title() == "fixed");
+    // The user has the last word
+    u.run("renameTab", json!({ "title": "✅ mine" }));
+    u.type_line(r"printf '\e]0;third\a'; echo la''ter");
+    u.see("later");
+    assert_eq!(title(&mut u), "✅ mine");
+    u.run("renameTab", json!({}));
+    assert_eq!(title(&mut u), "third");
+}
+
+#[test]
+fn a_title_that_keeps_changing_is_kept_up_with() {
+    let mut u = start(json!({}));
+    u.type_line(r"for i in $(seq 200); do printf '\e]0;⠂ %s\a\e]0;⠐ %s\a' $i $i; done; printf '\e]0;✳ done\a'");
+    u.until("the last title", |a| a.tab().unwrap().title() == "✳ done");
+    let long = "🦀".repeat(3000);
+    u.app().tab().unwrap().pane().unwrap().app_title = Some(format!("a\nb\t\u{1b}[31m{long}"));
+    u.steps(3);
+    assert!(u.app().check().is_ok());
+}
+
+/// The part of the tab bar that the first tab is in.
+fn tab_pixels(u: &mut Ui) -> Vec<[u8; 3]> {
+    let img = u.shot("tab_title");
+    // Its icon is a shell, which has colors of its own
+    (0..48)
+        .flat_map(|y| (48..240).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let p = img.get_pixel(x, y).0;
+            [p[0], p[1], p[2]]
+        })
+        .collect()
+}
+
+#[test]
+fn titles_have_emoji_in_color_and_symbols_in_the_color_of_text() {
+    let colorful = |p: &[u8; 3]| p.iter().max().unwrap() - p.iter().min().unwrap() > 60;
+    let mut u = start(json!({}));
+    for (title, color) in [("✳ x", false), ("🟢 x", true), ("✳ 🟢", true), ("✻ ⚠", false)] {
+        u.app().tabs[0].title = Some(title.into());
+        let n = tab_pixels(&mut u).iter().filter(|p| colorful(p)).count();
+        assert_eq!(n > 30, color, "{title}: {n} pixels");
+    }
+}
+
+#[test]
+fn state_icons_are_shown_in_tabs() {
+    let mut u = start(json!({}));
+    u.app().tabs[0].title = Some(" ".into());
+    let mut seen = vec![tab_pixels(&mut u)];
+    let mut look = |u: &mut Ui, what: &str| {
+        let p = tab_pixels(u);
+        assert!(!seen.contains(&p), "{what} looks like another");
+        seen.push(p);
+    };
+    u.app().tabs[0].zoomed = true;
+    look(&mut u, "zoomed");
+    u.app().tabs[0].zoomed = false;
+    u.app().tabs[0].broadcast = true;
+    look(&mut u, "broadcast");
+    u.app().tabs[0].broadcast = false;
+    u.run("toggleReadOnlyMode", json!({}));
+    look(&mut u, "read-only");
 }
 
 #[test]
