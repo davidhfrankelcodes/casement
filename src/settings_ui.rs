@@ -339,6 +339,8 @@ pub fn unset(v: &mut Value, path: &str) {
 
 #[derive(Default)]
 pub struct SettingsUi {
+    /// How wide the list of pages is. Only changes when its border is dragged.
+    sidebar: Option<f32>,
     page: Page,
     section: Section,
     base: Value,
@@ -358,6 +360,9 @@ pub struct SettingsUi {
 }
 
 impl SettingsUi {
+    pub fn with_sidebar(width: Option<f32>) -> Self {
+        SettingsUi { sidebar: width, ..Default::default() }
+    }
     pub fn reset(&mut self, s: &Settings) {
         self.base = s.user.clone();
         self.draft = s.user.clone();
@@ -500,16 +505,18 @@ impl SettingsUi {
             });
         });
 
-        // Wide enough for every profile's name, within reason
         let names: Vec<String> = profile_list(&self.draft).iter().map(|p| p["name"].as_str().unwrap_or("Unnamed").to_string()).collect();
-        let widest = names
-            .iter()
-            .map(|n| ui.painter().layout_no_wrap(n.clone(), egui::FontId::proportional(13.5), Color32::WHITE).size().x)
-            .fold(0.0, f32::max);
-        let room = NAV_LEFT + crate::app::ICON_STEP + widest + NAV_RIGHT + 20.0;
+        let full = ui.available_rect_before_wrap();
+        let room = |ui: &Ui| {
+            let width = |n: &String| ui.painter().layout_no_wrap(n.clone(), egui::FontId::proportional(13.5), Color32::WHITE).size().x;
+            (NAV_LEFT + crate::app::ICON_STEP + names.iter().map(width).fold(0.0, f32::max) + NAV_RIGHT + 20.0).ceil()
+        };
+        // Until told otherwise, wide enough for every name there is now, within reason
+        let wanted = *self.sidebar.get_or_insert_with(|| room(ui).clamp(230.0, 340.0));
+        let most = (full.width() * 0.6).round();
 
         egui::Panel::left("settings_nav")
-            .exact_size(room.ceil().clamp(230.0, 340.0))
+            .exact_size(wanted.max(120.0).min(most))
             .resizable(false)
             .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(10.0))
@@ -565,6 +572,29 @@ impl SettingsUi {
                     });
                 });
         });
+
+        // After the panels, so that it wins where they overlap
+        let x = full.min.x + wanted.max(120.0).min(most);
+        let edge = Rect::from_x_y_ranges(egui::Rangef::point(x).expand(4.0), full.y_range());
+        let drag = ui.interact(edge, egui::Id::unique("settings_nav_edge"), Sense::click_and_drag());
+        let v = ui.visuals();
+        let active = drag.hovered() || drag.dragged();
+        let line = if active { Stroke::new(2.0, v.selection.bg_fill) } else { v.widgets.noninteractive.bg_stroke };
+        ui.painter().vline(x, full.y_range(), line);
+        if active {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if drag.dragged()
+            && let Some(p) = drag.interact_pointer_pos()
+        {
+            self.sidebar = Some((p.x - full.min.x).max(120.0).min(most));
+        }
+        if drag.double_clicked() {
+            self.sidebar = Some(room(ui).clamp(120.0, most.max(120.0)));
+        }
+        if (drag.drag_stopped() || drag.double_clicked()) && !cfg!(test) {
+            crate::state::update(|s| s.settings_sidebar = self.sidebar);
+        }
         out
     }
 
@@ -1084,8 +1114,9 @@ fn nav_item(ui: &mut Ui, on: bool, text: &str, label: &str, indent: f32) -> egui
     let mut job = egui::text::LayoutJob::simple_singleline(text.into(), egui::FontId::proportional(13.5), fg);
     job.wrap = egui::text::TextWrapping::truncate_at_width((r.max.x - NAV_RIGHT - left).max(0.0));
     let g = ui.painter().layout_job(job);
+    let cut = g.elided;
     ui.painter().galley(pos2(left, r.center().y - g.size().y / 2.0), g, fg);
-    resp
+    if cut { resp.on_hover_text(text) } else { resp }
 }
 
 fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {

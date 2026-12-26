@@ -16,6 +16,8 @@ pub struct State {
     #[serde(skip_serializing)]
     layout: Option<Value>,
     pub recent_commands: Vec<String>,
+    /// How wide the list of pages in the settings tab was last made.
+    pub settings_sidebar: Option<f32>,
 }
 
 /// A window to open again.
@@ -208,6 +210,7 @@ mod tests {
         let d = tmp.path();
         update_in(d, |s| {
             s.recent_commands.push("x".into());
+            s.settings_sidebar = Some(312.0);
             Ok(())
         })
         .unwrap();
@@ -220,6 +223,7 @@ mod tests {
         });
         let st = load_from(d);
         assert_eq!(st.recent_commands, ["x"]);
+        assert_eq!(st.settings_sidebar, Some(312.0));
         assert_eq!((st.windows.len(), files(d).len()), (8, 9));
         assert!(st.windows.iter().all(|w| w.layout == win("", 9).layout));
         let w = &st.windows[0];

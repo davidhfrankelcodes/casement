@@ -797,6 +797,100 @@ fn clearing_history_drops_a_selection_in_it() {
 }
 
 #[test]
+fn the_settings_sidebar_only_moves_when_dragged() {
+    let long = "A profile whose name goes on and on, much further than anyone would want it to";
+    let mut u = start(json!({}));
+    u.press("ctrl+,");
+    let width = |u: &Ui| u.h.get_by_role_and_label(egui::accesskit::Role::Button, "Startup").rect().width();
+    let before = width(&u);
+    u.click("Cat");
+    // Typed a letter at a time, in the field for the name
+    u.h.get_all_by_role(egui::accesskit::Role::TextInput).next().unwrap().focus();
+    u.steps(2);
+    for c in long.chars() {
+        u.egui_text(&c.to_string());
+        assert_eq!(width(&u), before);
+    }
+    let name = u.app().settings_ui.draft["profiles"]["list"][1]["name"].as_str().unwrap().to_string();
+    assert!(name.contains(long), "{name}");
+    // The whole name shows when pointing at it
+    let shown = |u: &Ui| u.h.query_all_by_label(&name).count();
+    let count = shown(&u);
+    let at = u.h.get_all_by_label(&name).next().unwrap().rect().center();
+    u.h.event(egui::Event::PointerMoved(at));
+    std::thread::sleep(Duration::from_millis(700));
+    u.steps(6);
+    assert_eq!(shown(&u), count + 1);
+    u.shot("settings-long-name");
+    // A name that fits needs no help
+    let at = u.h.get_by_label("Interaction").rect().center();
+    u.h.event(egui::Event::PointerMoved(at));
+    std::thread::sleep(Duration::from_millis(700));
+    u.steps(6);
+    assert_eq!((u.h.query_all_by_label("Interaction").count(), shown(&u)), (1, count));
+
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    // Past the margin of the sidebar. The window itself starts 8 points in
+    let edge = |u: &Ui| egui::pos2(u.h.get_by_role_and_label(egui::accesskit::Role::Button, "Startup").rect().max.x + 10.0, 300.0);
+    let drag = |u: &mut Ui, to: f32| {
+        let from = edge(u);
+        for e in [
+            egui::Event::PointerMoved(from),
+            button(from, true),
+            egui::Event::PointerMoved(egui::pos2(to, 300.0)),
+            egui::Event::PointerMoved(egui::pos2(to, 301.0)),
+            button(egui::pos2(to, 301.0), false),
+        ] {
+            u.h.event(e);
+            u.steps(1);
+        }
+        u.steps(2);
+    };
+    drag(&mut u, 420.0);
+    assert!((width(&u) - 392.0).abs() < 1.0, "{}", width(&u));
+    u.shot("settings-wide");
+    // Neither side can be pushed out of the window
+    drag(&mut u, 5000.0);
+    assert!((width(&u) - 510.0).abs() < 1.0, "{}", width(&u));
+    drag(&mut u, -50.0);
+    assert!((width(&u) - 100.0).abs() < 1.0, "{}", width(&u));
+    // It stays put when the settings are left, and when they are saved
+    u.click("Save");
+    u.app().close_tab(1);
+    u.steps(2);
+    u.press("ctrl+,");
+    assert!((width(&u) - 100.0).abs() < 1.0, "{}", width(&u));
+    // Two clicks make every name fit
+    std::thread::sleep(Duration::from_millis(400));
+    let at = edge(&u);
+    u.h.event(egui::Event::PointerMoved(at));
+    u.steps(1);
+    // Every event takes a quarter of a second here
+    u.h.ctx.options_mut(|o| o.input_options.max_double_click_delay = 1.0);
+    for pressed in [true, false, true, false] {
+        u.h.event(button(at, pressed));
+    }
+    u.steps(2);
+    assert!(width(&u) > 350.0, "{}", width(&u));
+}
+
+#[test]
+fn long_tab_titles_show_when_pointed_at() {
+    let mut u = start(json!({}));
+    let long = "a title that is far too long for any tab, even the widest one there could be";
+    u.run("renameTab", json!({ "title": long }));
+    u.run("renameWindow", json!({ "name": "" }));
+    let shown = |u: &Ui| u.h.query_all_by_label(long).count();
+    let count = shown(&u);
+    u.h.event(egui::Event::PointerMoved(egui::pos2(110.0, 24.0)));
+    std::thread::sleep(Duration::from_millis(700));
+    u.steps(6);
+    assert_eq!(shown(&u), count + 1);
+    u.shot("tab-tooltip");
+}
+
+#[test]
 fn a_shortcut_is_only_recorded_in_the_settings_tab() {
     let mut u = start(json!({}));
     u.see("$");
