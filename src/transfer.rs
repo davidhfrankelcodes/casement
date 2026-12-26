@@ -36,7 +36,7 @@ struct Contents {
 }
 
 /// Raise this when `Contents` changes between releases.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 pub fn hello() -> serde_json::Value {
     serde_json::json!({ "adopt": format!("{}/{FORMAT}", env!("CARGO_PKG_VERSION")) })

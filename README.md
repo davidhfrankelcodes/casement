@@ -154,11 +154,20 @@ Starship rebuilds `PS1` before every prompt, so with it these `PS1` marks are lo
 Sashlight falls back to marking the line where you press Enter only if no OSC 133 arrives at all.
 Leave the snippet out in that case.
 
+## Images
+
+Programs can show images in the terminal as sixels. With ImageMagick, for example:
+
+    magick photo.jpg -resize 800x sixel:-
+
+Images scroll with the text and grow and shrink with the font. They move along with a tab, but they
+aren't saved: when a window comes back with its text, there is empty space where they were.
+
 ## Not the same as Windows Terminal
 
-Missing so far: `globalSummon` for windows other than the quake one, sixel
-images, custom pixel shaders, suggestions other than snippets, JSON fragment extensions,
-`experimental.colorSelection`, and the tray icon.
+Missing so far: `globalSummon` for windows other than the quake one, custom pixel shaders,
+suggestions other than snippets, JSON fragment extensions, `experimental.colorSelection`, and the
+tray icon.
 
 Different on Linux: blur behind a translucent window comes from your compositor;
 Wayland doesn't let a window place itself; each window is its own process.

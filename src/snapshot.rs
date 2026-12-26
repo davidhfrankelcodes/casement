@@ -1,6 +1,7 @@
 //! A copy of a terminal's screen and history that can be sent to another process.
 
 use crate::session::Term;
+use crate::sixel;
 use alacritty_terminal::grid::{Cursor, Dimensions};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::TermMode;
@@ -161,7 +162,7 @@ pub struct Text {
 impl Text {
     /// Unlike taking a `Snapshot`, this leaves the terminal as it was.
     pub fn take(t: &mut Term, max_history: usize) -> Self {
-        let screen = if t.mode().contains(TermMode::ALT_SCREEN) {
+        let mut screen = if t.mode().contains(TermMode::ALT_SCREEN) {
             // Only the screen in front can be read, and swapping wipes the alternate one
             let (front, selection) = (t.grid().clone(), t.selection.take());
             t.swap_alt();
@@ -173,6 +174,14 @@ impl Text {
         } else {
             Screen::take(t, max_history)
         };
+        // The images aren't saved, so neither is the space they took up at the end of lines
+        for line in &mut screen.lines {
+            for r in line.iter_mut().filter(|r| sixel::at(&r.look).is_some()) {
+                r.look.set_hyperlink(None);
+            }
+            let used = line.iter().rposition(|r| r.look != Cell::default() || !r.text.trim_matches(' ').is_empty());
+            line.truncate(used.map_or(0, |i| i + 1));
+        }
         Text { cols: t.columns(), rows: t.screen_lines(), screen }
     }
 

@@ -17,6 +17,7 @@ mod rename;
 mod session;
 mod settings;
 mod settings_ui;
+mod sixel;
 mod snapshot;
 mod snippets;
 mod state;
