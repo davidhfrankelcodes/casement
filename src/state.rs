@@ -52,8 +52,6 @@ const TOGETHER: u64 = 10_000;
 
 /// Raise this when `Saved` changes, so that older files are ignored rather than misread.
 pub const FORMAT: &str = "sashlight text 1\n";
-/// The same format from before the program was renamed. Drop it when raising `FORMAT`.
-const OLD_FORMAT: &str = "casement text 1\n";
 
 fn dir() -> PathBuf {
     crate::settings::state_dir()
@@ -184,7 +182,7 @@ pub fn load_text(w: &Window) -> Vec<Saved> {
 
 fn load_text_from(dir: &Path, w: &Window) -> Vec<Saved> {
     let Some(data) = w.text.as_ref().and_then(|n| std::fs::read(dir.join(n)).ok()) else { return vec![] };
-    let data = data.strip_prefix(FORMAT.as_bytes()).or_else(|| data.strip_prefix(OLD_FORMAT.as_bytes()));
+    let data = data.strip_prefix(FORMAT.as_bytes());
     data.and_then(|d| postcard::from_bytes(d).ok()).unwrap_or_default()
 }
 

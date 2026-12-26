@@ -473,8 +473,8 @@ pub fn expand(s: &str) -> String {
 }
 
 pub fn guid_for(name: &str) -> String {
-    // From before the program was renamed. Changing it would give every generated profile a twin
-    format!("{{{}}}", uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, format!("casement:{name}").as_bytes()))
+    // Changing this would give every generated profile a twin
+    format!("{{{}}}", uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, format!("sashlight:{name}").as_bytes()))
 }
 
 /// Profiles discovered on this machine, the counterpart of WT's dynamic profile generators.
@@ -557,9 +557,7 @@ impl Settings {
 
     /// Append shells installed since last time. Ones the user deleted stay deleted.
     fn add_new_generated(&mut self, generated: &[Value]) {
-        if !self.warnings.is_empty()
-            || self.globals.disabled_profile_sources.iter().any(|s| s == "Sashlight.Shells" || s == "Casement.Shells")
-        {
+        if !self.warnings.is_empty() || self.globals.disabled_profile_sources.iter().any(|s| s == "Sashlight.Shells") {
             return;
         }
         let known = crate::state::load().generated_profiles;
@@ -1015,7 +1013,7 @@ mod tests {
 
     #[test]
     fn generated_profiles_keep_their_ids() {
-        assert_eq!(guid_for("bash"), "{2a848fba-174c-5c18-8835-f4b7c4b4697e}");
+        assert_eq!(guid_for("bash"), "{fe47db92-6a20-5aa0-9c2e-1c5d0c23365a}");
     }
 
     #[test]

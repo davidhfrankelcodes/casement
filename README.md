@@ -21,15 +21,6 @@ Release builds need glibc 2.39 or newer. To build it yourself with a current sta
 
     ./install.sh      # builds, then installs to ~/.local
 
-### Coming from Casement
-
-Sashlight was called Casement up to version 0.2. Close its windows, then start Sashlight: it copies
-your settings and takes over the saved windows. Key bindings of your desktop that run `casement` need
-the new name, and so do shell prompts that check `$TERM_PROGRAM`. To remove what is left of Casement:
-
-    rm ~/.local/bin/casement ~/.local/share/applications/casement.desktop
-    rm ~/.local/share/icons/hicolor/scalable/apps/casement.svg
-
 ## Settings
 
 `~/.config/sashlight/settings.json` is created on first run with a profile for each
