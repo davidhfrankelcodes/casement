@@ -694,6 +694,9 @@ impl App {
         for m in inbox {
             self.hear(ctx, m);
         }
+        if let Some(a) = &mut self.activator {
+            a.listen();
+        }
         self.move_offers_along(ctx);
         for a in std::mem::take(&mut self.pending) {
             self.run(ctx, &a);

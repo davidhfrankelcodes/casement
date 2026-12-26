@@ -183,7 +183,8 @@ impl App {
         self.saved.checked = Instant::now();
         let layout = self.layout();
         let place = if closing { self.place.get_now() } else { self.place.get() };
-        let maximized = ctx.input(|i| i.viewport().maximized == Some(true));
+        // Tiled windows are often told that they're maximized, and mustn't ask for it later
+        let maximized = !self.tiling && ctx.input(|i| i.viewport().maximized == Some(true));
         let as_text = format!("{place:?} {:?} {maximized} {layout}", self.size);
         if !closing && as_text == self.saved.layout && !(new_text && (force || self.saved.text_at.elapsed() >= SAVE_TEXT)) {
             return;

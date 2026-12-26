@@ -139,10 +139,12 @@ hl.bind("SUPER + F12", hl.dsp.exec_cmd("sashlight --quake"))
 It is a window named `_quake`, so `sashlight -w _quake nt htop` opens a tab in it. New tabs only go
 there when you ask by name. Set `autoHideWindow` to hide it when it loses focus.
 
-In GNOME, add it under Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts.
+In GNOME, add it under Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts. In KDE
+Plasma, it's System Settings → Keyboard → Shortcuts → Add New → Command or Script.
 
 Hyprland needs its Lua config for this. On other Wayland desktops this one window goes through
-XWayland, which lets it place itself, and it always opens on the first monitor. Tested on GNOME 51.
+XWayland, which lets it place itself, and it always opens on the first monitor. Tested on
+GNOME 51 and KDE Plasma 6.
 
 ## Tray icon
 

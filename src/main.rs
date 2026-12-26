@@ -201,7 +201,12 @@ fn run(
     }
     let is_quake = name == quake::NAME;
     if is_quake {
-        viewport = viewport.with_app_id(quake::APP_ID).with_maximized(false).with_fullscreen(false).with_position([0.0, 0.0]);
+        // Hyprland needs to tell it apart. Elsewhere it should have our icon in the taskbar
+        viewport = viewport
+            .with_app_id(if quake::on_hyprland() { quake::APP_ID } else { "sashlight" })
+            .with_maximized(false)
+            .with_fullscreen(false)
+            .with_position([0.0, 0.0]);
         if quake::on_hyprland()
             && let Err(e) = quake::prepare()
         {
