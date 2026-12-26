@@ -13,7 +13,6 @@ mod palette;
 mod pane;
 mod place;
 mod quake;
-mod rename;
 mod session;
 mod settings;
 mod settings_ui;
@@ -71,7 +70,6 @@ fn main() -> ExitCode {
         // Safe, as above
         unsafe { std::env::remove_var(app::RESTORE_ENV) };
     }
-    rename::bring_over();
     let settings = settings::Settings::load();
 
     if !cli.actions.is_empty() && cli.actions.iter().all(|a| a.name == "saveSnippet") {

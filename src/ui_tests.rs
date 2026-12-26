@@ -21,7 +21,7 @@ struct Ui {
 fn start_with(extra: Value, size: Vec2) -> Ui {
     let mut s = json!({
         "profiles": { "defaults": { "startingDirectory": "/", "bellStyle": "none" }, "list": [
-            { "name": "Shell", "guid": "{1}", "commandline": "env -i TERM=xterm-256color HISTFILE= PS1='$ ' bash --noprofile --norc", "icon": "🐚" },
+            { "name": "Shell", "guid": "{1}", "commandline": "env -i TERM=xterm-256color LC_ALL=C.UTF-8 HISTFILE= PS1='$ ' bash --noprofile --norc", "icon": "🐚" },
             { "name": "Cat", "guid": "{2}", "commandline": "cat", "tabColor": "#B03060" } ] }
     });
     crate::settings::merge(&mut s, &extra);

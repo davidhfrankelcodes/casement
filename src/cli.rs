@@ -306,9 +306,9 @@ fn absolute(d: &str, cwd: Option<&str>) -> String {
     }
 }
 
-/// Whether a command line starts with the program itself, by any name it goes or went by.
+/// Whether a command line starts with the program itself, by our name or Windows Terminal's.
 fn is_program(word: &str) -> bool {
-    ["wt", "sashlight", "casement"].contains(&word)
+    ["wt", "sashlight"].contains(&word)
 }
 
 /// Parse a `wt` action's command line.
@@ -395,7 +395,6 @@ mod tests {
     fn lines_can_be_meant_for_another_window() {
         assert_eq!(for_window("wt -w new nt -p 'a b'").unwrap(), ["-w", "new", "nt", "-p", "a b"]);
         assert!(for_window("sashlight --quake").is_some());
-        assert!(for_window("casement --quake").is_some());
         assert!(for_window("nt htop -w 3").is_none() && for_window("-w").is_none() && for_window("").is_none());
     }
 
