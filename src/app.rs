@@ -293,7 +293,7 @@ impl App {
             && startup.is_empty()
             && !app.is_quake()
             && app.settings.globals.first_window_preference != FirstWindow::DefaultProfile
-            && ipc::windows().iter().filter(|w| !w.is_quake()).count() <= 1
+            && ipc::windows().iter().filter(|w| !w.is_quake() && !w.temporary).count() <= 1
         {
             let mut windows = state::reopen().into_iter();
             if let Some(w) = windows.next() {
@@ -653,12 +653,13 @@ impl App {
                             }
                         }
                         TermEvent::Exited(r) => {
-                            p.session.exited = true;
+                            // Already so if it never started, and the reason has to be seen
+                            let started = !std::mem::replace(&mut p.session.exited, true);
                             // A shell passes on its last command's status, so a nonzero exit is only
                             // suspicious when it comes straight after launch.
                             let quick = p.session.started.elapsed() < Duration::from_secs(1);
                             let go = match p.profile.close_on_exit {
-                                CloseOnExit::Always => true,
+                                CloseOnExit::Always => started,
                                 CloseOnExit::Never => false,
                                 CloseOnExit::Graceful => r == Ok(0),
                                 CloseOnExit::Automatic => matches!(r, Ok(0)) || (r.is_ok() && !quick),

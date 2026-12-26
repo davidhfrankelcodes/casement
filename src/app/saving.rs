@@ -143,6 +143,7 @@ impl App {
         if cfg!(test)
             || self.saved.closed
             || self.is_quake()
+            || self.server.as_ref().is_some_and(|s| s.temporary)
             || self.settings.globals.first_window_preference == FirstWindow::DefaultProfile
         {
             return;

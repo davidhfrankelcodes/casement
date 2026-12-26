@@ -883,7 +883,7 @@ pub fn profile_for_args(s: &Settings, a: &Action, fallback: Option<&Profile>) ->
     let by_index = a.args.get("index").and_then(Value::as_u64).and_then(|i| s.visible_profiles().nth(i as usize));
     let base = a.str("profile").and_then(|k| s.find_profile(k)).or(by_index).or(fallback).unwrap_or_else(|| s.default_profile());
     let mut over = base.launch.clone();
-    for k in ["commandline", "startingDirectory", "tabTitle", "tabColor", "colorScheme", "suppressApplicationTitle"] {
+    for k in ["commandline", "startingDirectory", "tabTitle", "tabColor", "colorScheme", "suppressApplicationTitle", "closeOnExit"] {
         if let Some(v) = a.args.get(k) {
             over.insert(k.into(), v.clone());
         }

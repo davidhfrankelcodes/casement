@@ -82,13 +82,12 @@ fn main() -> ExitCode {
     }
     let mut windows = ipc::windows();
     if cli.window.is_none() {
-        // New tabs only go to the quake window when asked for by name
-        windows.retain(|w| !w.is_quake());
+        // New tabs only go to these when asked for by name
+        windows.retain(|w| !w.is_quake() && !w.temporary);
     }
-    let spec = cli
-        .window
-        .clone()
-        .unwrap_or_else(|| if settings.globals.windowing_behavior == Windowing::UseNew { "new".into() } else { "0".into() });
+    let spec = cli.window.clone().unwrap_or_else(|| {
+        if cli.temporary || settings.globals.windowing_behavior == Windowing::UseNew { "new".into() } else { "0".into() }
+    });
     let mut name = String::new();
     match ipc::resolve(&spec, &windows) {
         ipc::Target::Existing(w) => {
@@ -162,8 +161,9 @@ fn run(
     let px = settings.default_profile().font.size * 96.0 / 72.0;
     let size = egui::vec2(cols as f32 * px * 0.6 + 16.0, rows as f32 * px * 1.32 + 16.0 + app::TAB_BAR);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Sashlight")
-        .with_app_id("sashlight")
+        // Rules for windows may look at these before the first frame
+        .with_title(cli.actions.first().and_then(|a| a.str("tabTitle")).unwrap_or("Sashlight"))
+        .with_app_id(cli.app_id.as_deref().unwrap_or("sashlight"))
         .with_inner_size(size)
         .with_min_inner_size([240.0, 120.0])
         .with_transparent(true)
@@ -209,7 +209,7 @@ fn run(
         options,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
-            let server = ipc::Server::start(name, move || ctx.request_repaint())
+            let server = ipc::Server::start(name, cli.temporary, move || ctx.request_repaint())
                 .inspect_err(|e| eprintln!("sashlight: other instances can't reach this window: {e}"))
                 .ok();
             let (tab, confirm) = adopted.unzip();
