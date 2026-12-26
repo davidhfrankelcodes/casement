@@ -84,11 +84,11 @@ impl ksni::Tray for Icon {
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip { title: "Sashlight".into(), ..Default::default() }
     }
-    fn activate(&mut self, _: i32, _: i32, _: Option<String>) {
+    fn activate(&mut self, _: i32, _: i32, token: Option<String>) {
         let all = ipc::windows();
         match all.iter().find(|w| !w.is_quake()).or(all.first()) {
-            Some(w) => show(w),
-            None => new_window(),
+            Some(w) => show(w, token),
+            None => new_window(token),
         }
     }
     fn menu_about_to_show(&mut self) {
@@ -101,12 +101,14 @@ impl ksni::Tray for Icon {
             let to = w.clone();
             let twins = labels.iter().filter(|o| *o == l).count() > 1;
             let label = if twins { format!("{l} ({})", w.id) } else { l.clone() };
-            out.push(StandardItem { label, activate: Box::new(move |_, _| show(&to)), ..Default::default() }.into());
+            out.push(StandardItem { label, activate: Box::new(move |_, token| show(&to, token)), ..Default::default() }.into());
         }
         if !out.is_empty() {
             out.push(ksni::MenuItem::Separator);
         }
-        out.push(StandardItem { label: "New window".into(), activate: Box::new(|_, _| new_window()), ..Default::default() }.into());
+        out.push(
+            StandardItem { label: "New window".into(), activate: Box::new(|_, token| new_window(token)), ..Default::default() }.into(),
+        );
         out
     }
     fn tray_available(&self) {
@@ -138,8 +140,10 @@ fn label(w: &ipc::Window) -> String {
     short.replace('_', "__")
 }
 
-fn new_window() {
-    match std::env::current_exe().and_then(|exe| Command::new(exe).args(["-w", "new"]).spawn()) {
+fn new_window(token: Option<String>) {
+    match std::env::current_exe()
+        .and_then(|exe| Command::new(exe).args(["-w", "new"]).envs(token.map(|t| ("XDG_ACTIVATION_TOKEN", t))).spawn())
+    {
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
         }
@@ -148,7 +152,8 @@ fn new_window() {
 }
 
 /// Bring a window to the front.
-fn show(w: &ipc::Window) {
+fn show(w: &ipc::Window, token: Option<String>) {
+    ipc::pass_token(w, token);
     let r = match w.pid() {
         Some(pid) if quake::on_hyprland() && w.is_quake() => quake::show(quake::Show::On, pid),
         Some(pid) if quake::on_hyprland() => quake::eval(&show_script(pid, true)),

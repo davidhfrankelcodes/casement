@@ -139,8 +139,10 @@ hl.bind("SUPER + F12", hl.dsp.exec_cmd("sashlight --quake"))
 It is a window named `_quake`, so `sashlight -w _quake nt htop` opens a tab in it. New tabs only go
 there when you ask by name. Set `autoHideWindow` to hide it when it loses focus.
 
-This needs Hyprland with a Lua config. On other desktops the window is minimized and restored
-instead, which has not been tested, and Wayland may not allow it to be restored or placed.
+In GNOME, add it under Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts.
+
+Hyprland needs its Lua config for this. On other Wayland desktops this one window goes through
+XWayland, which lets it place itself, and it always opens on the first monitor. Tested on GNOME 51.
 
 ## Tray icon
 
@@ -150,8 +152,8 @@ StatusNotifierItem, as most do; GNOME needs an extension.
 
 With `minimizeToNotificationArea`, minimizing a window hides it until you choose it from the icon.
 Hiding needs Hyprland with a Lua config. Tiling compositors don't show the minimize button unless you
-set `windowButtons` to `always`. On other desktops windows are minimized as usual, which has not been
-tested, and Wayland may not let the icon bring them to the front.
+set `windowButtons` to `always`. On other desktops windows are minimized as usual. In GNOME, clicking
+the icon opens its menu.
 
 ## Shell integration
 
@@ -186,7 +188,7 @@ Missing so far: `globalSummon` for windows other than the quake one, custom pixe
 suggestions other than snippets, JSON fragment extensions, and `experimental.colorSelection`.
 
 Different on Linux: blur behind a translucent window comes from your compositor;
-Wayland doesn't let a window place itself; each window is its own process.
+Wayland doesn't let a window place itself or, outside of the compositor's own menus, stay on top; each window is its own process.
 
 ## Development
 

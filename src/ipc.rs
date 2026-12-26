@@ -96,11 +96,21 @@ pub enum Message {
     Run(Vec<Action>),
     /// Come to the front.
     Show,
+    /// What lets the window that gets it take the focus, for the message after this.
+    Token(String),
     /// The window of this process has a tab that was dropped outside it. Is the pointer here?
     Offer(u32),
     /// The window of this process has the pointer, and wants the tab we offered.
     Claim(u32),
     Adopt(Package),
+}
+
+/// Give a window the right to come to the front, if we have it.
+pub fn pass_token(w: &Window, token: Option<String>) {
+    if let Some(t) = token {
+        // Older versions don't know this. They answer with an error and stay where they are
+        let _ = say(w, &json!({ "token": t }));
+    }
 }
 
 fn say(w: &Window, v: &Value) -> std::io::Result<()> {
@@ -144,6 +154,8 @@ fn hear(s: &mut UnixStream) -> Result<Option<Message>, String> {
         return Ok(Some(Message::Offer(p)));
     } else if let Some(p) = pid("claim") {
         return Ok(Some(Message::Claim(p)));
+    } else if let Some(t) = v.get("token").and_then(Value::as_str) {
+        return Ok(Some(Message::Token(t.into())));
     } else if v == "show" {
         return Ok(Some(Message::Show));
     } else if v == transfer::hello() {

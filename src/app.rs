@@ -154,6 +154,17 @@ pub struct App {
     was_focused: bool,
     /// A quake window that has yet to be sized to its screen (Hyprland does this itself).
     unsized_quake: bool,
+    /// This window is one that was open before.
+    pub restored: bool,
+    /// The size to open with again, whether to maximize after that, and how many more frames to try.
+    reopen: Option<(egui::Vec2, bool, u8)>,
+    /// The last size that wasn't from being maximized or full screen.
+    size: Option<[f32; 2]>,
+    pub activator: Option<crate::activate::Activator>,
+    /// Passed to us by whoever wants us to come to the front.
+    token: Option<String>,
+    /// The size we asked for, the columns and rows it should hold, and for how many more frames to see to it.
+    pub fit: Option<(egui::Vec2, usize, usize, u8)>,
     tiling: bool,
     /// Identifies this window among the saved ones.
     window_id: String,
@@ -170,6 +181,15 @@ fn is_tiling() -> bool {
     ["hyprland", "sway", "i3", "niri", "river", "dwm", "bspwm", "awesome", "qtile", "xmonad", "wlroots"]
         .iter()
         .any(|w| d.split(':').any(|p| p == *w))
+}
+
+/// The room that this many columns and rows need, with the padding around them.
+pub fn grid_size(engine: &mut Engine, p: &Profile, cols: usize, rows: usize, ppp: f32) -> egui::Vec2 {
+    let face = engine.face(&p.font, 1.0, ppp);
+    let m = engine.metrics(face);
+    let [l, t, r, b] = p.padding_ltrb();
+    // A little more, so that rounding doesn't cost a column
+    vec2((cols as f32 * m.w + 1.0) / ppp + l + r, (rows as f32 * m.h + 1.0) / ppp + t + b)
 }
 
 fn watch(changed: Arc<AtomicBool>, ctx: egui::Context) -> Option<notify::RecommendedWatcher> {
@@ -192,8 +212,10 @@ fn watch(changed: Arc<AtomicBool>, ctx: egui::Context) -> Option<notify::Recomme
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         ctx: &egui::Context,
+        engine: Engine,
         settings: Settings,
         bridge: Arc<Bridge>,
         server: Option<ipc::Server>,
@@ -202,7 +224,6 @@ impl App {
         origin: Origin,
     ) -> Self {
         *bridge.ctx.lock().unwrap() = Some(ctx.clone());
-        let engine = Engine::new();
         install_fonts(ctx, &engine);
         let settings_changed = Arc::new(AtomicBool::new(false));
         let watcher = if cfg!(test) { None } else { watch(settings_changed.clone(), ctx.clone()) };
@@ -245,6 +266,12 @@ impl App {
             quitting: false,
             was_focused: true,
             unsized_quake: !quake::on_hyprland(),
+            restored: false,
+            reopen: None,
+            size: None,
+            activator: None,
+            token: None,
+            fit: None,
             tiling: is_tiling(),
             saved: LastSave {
                 checked: Instant::now(),
@@ -261,6 +288,8 @@ impl App {
             _watcher: watcher,
             settings,
         };
+        let c = ctx.clone();
+        crate::appearance::watch(move || c.request_repaint());
         app.show_warnings();
         app.apply_tray();
         match origin {
@@ -313,7 +342,7 @@ impl App {
     }
 
     fn dark(&self, ctx: &egui::Context) -> bool {
-        ctx.system_theme().is_none_or(|t| t == egui::Theme::Dark)
+        ctx.system_theme().map_or(!crate::appearance::light(), |t| t == egui::Theme::Dark)
     }
 
     fn id(&mut self) -> u64 {
@@ -359,6 +388,42 @@ impl App {
             rows: ((self.area.height() - t - b) * ppp / m.h).max(1.0) as usize,
         };
         Pane::new(id, profile, &self.settings, size, cwd, saved, ctx)
+    }
+
+    /// Give a new window the exact size for its columns and rows, now that the font is known.
+    fn fit_grid(&mut self, ctx: &egui::Context, full: Rect) {
+        if let Some((size, maximize, tries)) = self.reopen.take() {
+            // Asking has no effect until the compositor has answered for the first time
+            if (full.size() - size).abs().max_elem() >= 1.0 && tries > 0 {
+                self.reopen = Some((size, maximize, tries - 1));
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+                ctx.request_repaint();
+            } else if maximize {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+            }
+            return;
+        }
+        let Some((asked, cols, rows, tries)) = self.fit else { return };
+        let ours = ctx.input(|i| i.viewport().maximized != Some(true) && i.viewport().fullscreen != Some(true));
+        if self.tiling || !ours || tries == 0 {
+            self.fit = None;
+            return;
+        }
+        let Some(p) = self.pane().map(|p| p.profile.clone()) else { return };
+        let grid = grid_size(&mut self.engine, &p, cols, rows, ctx.pixels_per_point());
+        let mut want = (full.size() - self.area.size() + grid).ceil();
+        // Given less than we asked for, there is no room for more
+        for i in 0..2 {
+            if full.size()[i] < asked[i] - 2.0 {
+                want[i] = want[i].min(full.size()[i]);
+            }
+        }
+        // The scale and size can still change in the first frames
+        self.fit = Some((asked, cols, rows, tries - 1));
+        if (full.size() - want).abs().max_elem() >= 1.0 {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(want));
+        }
+        ctx.request_repaint();
     }
 
     fn insert_tab(&mut self, root: Option<Node>, panes: BTreeMap<PaneId, Pane>, background: bool) -> usize {
@@ -842,6 +907,11 @@ impl App {
             area.max.x = r.min.x;
         }
         self.area = area;
+        self.fit_grid(&ctx, full);
+        let normal = |v: &egui::ViewportInfo| ![v.maximized, v.fullscreen, v.minimized].contains(&Some(true));
+        if self.reopen.is_none() && ctx.input(|i| normal(i.viewport())) {
+            self.size = Some(full.size().round().into());
+        }
         self.content(ui, area, focused, dark);
         if let Some(r) = side {
             self.show_snippets(ui, r);

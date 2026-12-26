@@ -31,6 +31,9 @@ pub struct Window {
     /// Where it was, if that is known.
     pub workspace: Option<String>,
     pub monitor: Option<Monitor>,
+    /// Its size when it isn't maximized.
+    pub size: Option<[f32; 2]>,
+    pub maximized: bool,
     /// The file with the text of the panes in `layout`, in the order they appear there.
     text: Option<String>,
     /// When it was closed, in milliseconds. Windows that were killed never get to say.
@@ -40,7 +43,7 @@ pub struct Window {
 impl Window {
     pub fn new(id: String, name: String, layout: Value, place: Option<Place>) -> Self {
         let (workspace, monitor) = place.map(|p| (p.workspace, p.monitor)).unzip();
-        Window { id, name, layout, workspace, monitor: monitor.flatten(), text: None, closed: None }
+        Window { id, name, layout, workspace, monitor: monitor.flatten(), size: None, maximized: false, text: None, closed: None }
     }
     pub fn place(&self) -> Option<Place> {
         Some(Place { workspace: self.workspace.clone()?, monitor: self.monitor.clone() })

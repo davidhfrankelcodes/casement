@@ -9,6 +9,7 @@ Terminal=false
 Categories=System;TerminalEmulator;
 Keywords=shell;prompt;command;commandline;
 StartupWMClass=sashlight
+StartupNotify=true
 X-TerminalArgExec=-e
 X-TerminalArgTitle=--title=
 X-TerminalArgAppId=--app-id=
