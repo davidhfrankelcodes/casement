@@ -174,7 +174,7 @@ The UI tests render through Vulkan. Without a GPU, install a software driver
 `cargo clippy` with warnings as errors, the tests, and `cargo deny` on every pull request.
 
 To release, set `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, commit,
-then push a matching tag such as `v0.2.0`. GitHub Actions tests, builds and publishes it.
+then push a matching tag such as `v0.3.0`. GitHub Actions tests, builds and publishes it.
 
 ## License
 
