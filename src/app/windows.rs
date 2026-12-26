@@ -148,9 +148,10 @@ impl App {
                     self.come_forward(ctx);
                 }
             }
+            ipc::Message::Token(t) => self.token = Some(t),
             ipc::Message::Show => {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                self.take_focus(ctx);
             }
             ipc::Message::Offer(pid) => self.offered = Some((pid, Instant::now())),
             ipc::Message::Claim(pid) => {
@@ -207,7 +208,7 @@ impl App {
             let shown = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
             ctx.send_viewport_cmd(ViewportCommand::Minimized(shown));
             if !shown {
-                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                self.take_focus(ctx);
             }
             return;
         }
@@ -227,11 +228,21 @@ impl App {
     }
 
     /// Something new is here for the user to see.
-    fn come_forward(&self, ctx: &egui::Context) {
+    fn come_forward(&mut self, ctx: &egui::Context) {
         if self.settings.globals.minimize_to_notification_area {
             crate::tray::unhide();
         }
+        self.take_focus(ctx);
+    }
+
+    /// With the user's token if we were given one. Without it, Wayland leaves us where we are.
+    fn take_focus(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(ViewportCommand::Focus);
+        if let (Some(a), Some(t)) = (&self.activator, self.token.take()) {
+            a.activate(t);
+        } else if self.activator.is_some() && !quake::on_hyprland() && !ctx.input(|i| i.raw.focused) {
+            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
     }
 
     pub(super) fn minimize(&self, ctx: &egui::Context) {

@@ -21,6 +21,13 @@ pub fn on_hyprland() -> bool {
     std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
 }
 
+/// Whether the quake window should go through X11 (XWayland). There it can place, show and hide
+/// itself, which other compositors have no way to ask for on Wayland.
+pub fn through_x11() -> bool {
+    let set = |k| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    !on_hyprland() && set("WAYLAND_DISPLAY") && set("DISPLAY")
+}
+
 /// Rules that place the window. Sent on every use, because reloading Hyprland's config drops them
 /// and the size depends on the monitor.
 const RULES: &str = r#"

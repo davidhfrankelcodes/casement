@@ -2782,8 +2782,12 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "uuid",
+ "wayland-client",
+ "wayland-protocols",
  "winit",
+ "zbus",
 ]
 
 [[package]]

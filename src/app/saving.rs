@@ -136,6 +136,15 @@ impl App {
             self.rename_window(w.name);
         }
         self.window_id = w.id;
+        self.restored = true;
+        if !self.tiling {
+            if let Some([x, y]) = w.size.filter(|s| s.iter().all(|v| (100.0..20000.0).contains(v))) {
+                self.size = w.size;
+                self.reopen = Some((vec2(x, y), w.maximized, 8));
+            } else if w.maximized {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+            }
+        }
     }
 
     /// `force` saves right away, and `closing` says that the window is going away.
@@ -174,7 +183,8 @@ impl App {
         self.saved.checked = Instant::now();
         let layout = self.layout();
         let place = if closing { self.place.get_now() } else { self.place.get() };
-        let as_text = format!("{place:?} {layout}");
+        let maximized = ctx.input(|i| i.viewport().maximized == Some(true));
+        let as_text = format!("{place:?} {:?} {maximized} {layout}", self.size);
         if !closing && as_text == self.saved.layout && !(new_text && (force || self.saved.text_at.elapsed() >= SAVE_TEXT)) {
             return;
         }
@@ -184,7 +194,8 @@ impl App {
         }
         let text = keep.then(|| self.text_saver());
         let name = self.server.as_ref().map_or(String::new(), |s| s.name.clone());
-        let w = state::Window::new(self.window_id.clone(), name, layout, place);
+        let mut w = state::Window::new(self.window_id.clone(), name, layout, place);
+        (w.size, w.maximized) = (self.size, maximized);
         self.saved.closed = closing;
         let save = move || state::save_window(w, text.map(|t| t()), closing);
         if force {

@@ -36,7 +36,16 @@ fn start_with(extra: Value, size: Vec2) -> Ui {
         move |ui, app: &mut Option<App>| {
             let ctx = ui.ctx().clone();
             let app = app.get_or_insert_with(|| {
-                App::new(&ctx, settings.take().unwrap(), Arc::new(Bridge::default()), None, vec![], false, Origin::Nothing)
+                App::new(
+                    &ctx,
+                    crate::text::Engine::new(),
+                    settings.take().unwrap(),
+                    Arc::new(Bridge::default()),
+                    None,
+                    vec![],
+                    false,
+                    Origin::Nothing,
+                )
             });
             app.tick(&ctx);
             app.ui(ui);
@@ -1351,7 +1360,16 @@ fn titles_can_be_in_any_script() {
             move |ui, app: &mut Option<App>| {
                 let ctx = ui.ctx().clone();
                 let app = app.get_or_insert_with(|| {
-                    App::new(&ctx, settings.take().unwrap(), Arc::new(Bridge::default()), None, vec![], false, Origin::Nothing)
+                    App::new(
+                        &ctx,
+                        crate::text::Engine::new(),
+                        settings.take().unwrap(),
+                        Arc::new(Bridge::default()),
+                        None,
+                        vec![],
+                        false,
+                        Origin::Nothing,
+                    )
                 });
                 app.tick(&ctx);
                 app.ui(ui);
