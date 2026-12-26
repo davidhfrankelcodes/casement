@@ -289,6 +289,15 @@ pub fn parse_line(line: &str) -> Result<Vec<Action>, String> {
     }
 }
 
+/// The arguments in a `wt` action's command line, if it says which window it is for.
+pub fn for_window(line: &str) -> Option<Vec<String>> {
+    let mut words = split_words(line).ok()?;
+    if words.first().is_some_and(|w| w == "wt" || w == "casement") {
+        words.remove(0);
+    }
+    matches!(parse(&words, None), Ok(Parsed::Run(c)) if c.window.is_some() || c.quake).then_some(words)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,6 +342,13 @@ mod tests {
         let nasty = ["it's", "a b", "", "$x;"];
         let line = nasty.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ");
         assert_eq!(split_words(&line).unwrap(), nasty);
+    }
+
+    #[test]
+    fn lines_can_be_meant_for_another_window() {
+        assert_eq!(for_window("wt -w new nt -p 'a b'").unwrap(), ["-w", "new", "nt", "-p", "a b"]);
+        assert!(for_window("casement --quake").is_some());
+        assert!(for_window("nt htop -w 3").is_none() && for_window("-w").is_none() && for_window("").is_none());
     }
 
     #[test]

@@ -232,4 +232,44 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn every_pane_can_be_reached_and_closed() {
+        let mut seed = 3u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let dirs = [Dir::Left, Dir::Right, Dir::Up, Dir::Down];
+        for _ in 0..300 {
+            let mut n = Node::Leaf(1);
+            for id in 2..2 + next(9) as u64 {
+                let at = n.leaves()[next(id as usize - 1)];
+                n.split(at, Node::Leaf(id), dirs[next(4)], [0.2, 0.5, 0.7][next(3)]);
+            }
+            let all = n.leaves();
+            let mut seen = vec![1];
+            let mut i = 0;
+            while i < seen.len() {
+                for d in dirs {
+                    if let Some(o) = n.neighbor(seen[i], d) {
+                        assert_ne!(o, seen[i]);
+                        if !seen.contains(&o) {
+                            seen.push(o);
+                        }
+                    }
+                }
+                i += 1;
+            }
+            assert_eq!(seen.len(), all.len(), "{n:?}");
+            for (_, r) in n.rects(Rect::from_min_max(Pos2::ZERO, pos2(1200.0, 800.0))) {
+                assert!(r.is_positive(), "{n:?}");
+            }
+            let mut left = Some(n);
+            for id in all {
+                left = left.unwrap().without(id);
+            }
+            assert!(left.is_none());
+        }
+    }
 }

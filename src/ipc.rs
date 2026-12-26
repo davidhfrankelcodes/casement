@@ -180,7 +180,10 @@ impl Server {
     /// Record our name, and that we're the most recently used window.
     pub fn announce(&self) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        let _ = std::fs::write(self.base.with_extension("json"), json!({ "id": self.id, "name": self.name, "focused": now }).to_string());
+        let info = json!({ "id": self.id, "name": self.name, "focused": now }).to_string();
+        // Others may be reading it, and would take half a file for a window that isn't there
+        let new = self.base.with_extension("new");
+        let _ = std::fs::write(&new, info).and_then(|()| std::fs::rename(&new, self.base.with_extension("json")));
     }
 }
 
@@ -188,5 +191,41 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.base.with_extension("json"));
         let _ = std::fs::remove_file(self.base.with_extension("sock"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_never_looks_half_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Server { id: 1, name: "a name".into(), base: tmp.path().join("1"), inbox: Default::default() };
+        s.announce();
+        let file = s.base.with_extension("json");
+        std::thread::scope(|t| {
+            let writer = t.spawn(|| (0..3000).for_each(|_| s.announce()));
+            while !writer.is_finished() {
+                let text = std::fs::read_to_string(&file).unwrap();
+                assert!(serde_json::from_str::<Value>(&text).is_ok(), "read {text:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn windows_are_found_by_number_and_name() {
+        let w = |id, name: &str| Window { id, name: name.into(), focused: 0, sock: format!("/x/{}.sock", id + 100).into() };
+        let all = [w(2, "work"), w(1, "")];
+        let got = |s: &str| match resolve(s, &all) {
+            Target::Existing(w) => format!("{}", w.id),
+            Target::New(n) => format!("new {n}"),
+        };
+        for (spec, want) in
+            [("0", "2"), ("last", "2"), ("1", "1"), ("work", "2"), ("new", "new "), ("-1", "new "), ("7", "new "), ("play", "new play")]
+        {
+            assert_eq!(got(spec), want, "{spec}");
+        }
+        assert_eq!(all[0].pid(), Some(102));
     }
 }
