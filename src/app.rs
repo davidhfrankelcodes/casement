@@ -252,7 +252,7 @@ impl App {
             offered: None,
             drop_at: None,
             toast: None,
-            settings_ui: SettingsUi::default(),
+            settings_ui: SettingsUi::with_sidebar(st.settings_sidebar),
             icons_for: 0.0,
             settings_changed,
             changed_at: None,
@@ -2069,6 +2069,9 @@ impl App {
                         egui::TextFormat::simple(FontId::proportional(12.5), fg.gamma_multiply(if active { 1.0 } else { 0.8 })),
                     )
                 });
+                if g.elided {
+                    resp.clone().on_hover_text(self.tabs[i].title());
+                }
                 if text_right - left > 12.0 {
                     painter.galley(pos2(left, r.center().y - g.size().y / 2.0), g, fg);
                 }
