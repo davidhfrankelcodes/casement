@@ -275,7 +275,10 @@ impl Images {
         let start = if fixed { Column(0) } else { t.grid().cursor.point.column };
         let rows = image.height.div_ceil(cell.1);
         let cols = image.width.div_ceil(cell.0).min(t.columns() - start.0);
-        let bg = t.grid().cursor.template.bg;
+        // The background only matters where it shows. With one, cells wrap in a narrower window, which
+        // would scatter the image
+        let clear = image.rgba.as_chunks::<4>().0.iter().any(|p| p[3] == 0);
+        let bg = if clear { t.grid().cursor.template.bg } else { Cell::default().bg };
         // The images underneath show through where this one has no pixels
         let mut under: Vec<(usize, usize, u64, usize, usize)> = vec![];
         for row in 0..rows {

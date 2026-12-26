@@ -21,7 +21,7 @@ struct Ui {
 fn start_with(extra: Value, size: Vec2) -> Ui {
     let mut s = json!({
         "profiles": { "defaults": { "startingDirectory": "/", "bellStyle": "none" }, "list": [
-            { "name": "Shell", "guid": "{1}", "commandline": "env -i TERM=xterm-256color PS1='$ ' bash --noprofile --norc", "icon": "🐚" },
+            { "name": "Shell", "guid": "{1}", "commandline": "env -i TERM=xterm-256color HISTFILE= PS1='$ ' bash --noprofile --norc", "icon": "🐚" },
             { "name": "Cat", "guid": "{2}", "commandline": "cat", "tabColor": "#B03060" } ] }
     });
     crate::settings::merge(&mut s, &extra);
@@ -1037,6 +1037,8 @@ fn restarting_in_mark_mode_starts_clean() {
     u.run("switchSelectionEndpoint", json!({}));
     u.run("copy", json!({}));
     u.run("clearBuffer", json!({}));
+    // The keys went to the new shell, so clear its line
+    u.run("sendInput", json!({ "input": "\u{15}" }));
     u.type_line("echo al''ive");
     u.see("alive");
 }
@@ -1283,6 +1285,82 @@ fn the_snippets_list_keeps_up() {
     u.see("quick9");
     let text = u.text();
     assert_eq!((text.matches("only8").count(), text.matches("quick9").count()), (1, 1), "{text}");
+}
+
+#[test]
+fn restarting_ends_mark_mode() {
+    let mut u = start(json!({}));
+    u.see("$");
+    u.run("markMode", json!({}));
+    assert!(u.app().pane().unwrap().has_selection());
+    u.run("restartConnection", json!({}));
+    u.see("$");
+    u.type_line("echo fir''st");
+    u.see("first");
+    // Up belongs to the shell again, and brings back the last line
+    u.press("up");
+    u.until("the last line", |a| a.pane().unwrap().session.text().matches("echo fir''st").count() == 2);
+    assert!(!u.app().pane().unwrap().has_selection());
+}
+
+#[test]
+fn renaming_to_the_same_title_changes_nothing() {
+    let mut u = start(json!({}));
+    for (typed, want) in [("", None), ("mine", Some("mine")), ("", Some("mine"))] {
+        u.run("openTabRenamer", json!({}));
+        if !typed.is_empty() {
+            u.egui_text(typed);
+        }
+        u.egui_key(egui::Key::Enter);
+        assert_eq!(u.app().tab().unwrap().title.as_deref(), want);
+    }
+}
+
+#[test]
+fn always_on_top_survives_other_changes() {
+    let mut u = start(json!({}));
+    u.run("toggleAlwaysOnTop", json!({}));
+    u.run("saveSnippet", json!({ "name": "x", "commandline": "ls" }));
+    assert!(u.app().on_top);
+    // The setting itself still counts
+    let ctx = u.h.ctx.clone();
+    for on in [true, false] {
+        let mut s = u.app().settings.clone();
+        s.globals.always_on_top = on;
+        u.app().apply_settings(&ctx, s);
+        assert_eq!(u.app().on_top, on);
+    }
+}
+
+#[test]
+fn the_palette_fits_tiny_windows() {
+    for size in [vec2(40.0, 300.0), vec2(900.0, 30.0), vec2(8.0, 8.0)] {
+        let mut u = start_with(json!({}), size);
+        u.run("commandPalette", json!({}));
+        assert!(u.app().palette.is_some());
+    }
+}
+
+/// egui's test harness refuses to draw characters that no font has.
+#[test]
+fn titles_can_be_in_any_script() {
+    let title = |text: &'static str| {
+        let settings = Settings::from_text("/x".into(), json!({ "profiles": [{ "commandline": "cat", "name": text }] }).to_string());
+        let mut settings = Some(settings);
+        let mut h = Harness::builder().with_size(vec2(600.0, 200.0)).build_ui_state(
+            move |ui, app: &mut Option<App>| {
+                let ctx = ui.ctx().clone();
+                let app = app.get_or_insert_with(|| {
+                    App::new(&ctx, settings.take().unwrap(), Arc::new(Bridge::default()), None, vec![], false, Origin::Nothing)
+                });
+                app.tick(&ctx);
+                app.ui(ui);
+            },
+            None,
+        );
+        h.run_steps(3);
+    };
+    title("日本語 中文 한국어");
 }
 
 #[test]

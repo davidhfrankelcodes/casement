@@ -174,6 +174,12 @@ impl Pane {
         self.session = Session::spawn(&self.profile, &s.globals.word_delimiters, self.session.size, (8, 16), cwd.as_deref(), None, ctx);
         self.look = None;
         self.app_title = None;
+        // These are about what was there before
+        (self.mark, self.held, self.selecting) = (None, None, false);
+        self.marks = (0, Instant::now(), vec![]);
+        if let Some(s) = &mut self.search {
+            s.done = None;
+        }
     }
 
     pub fn set_profile(&mut self, p: Profile, s: &Settings) {
@@ -371,7 +377,8 @@ impl Pane {
             }
             return;
         }
-        if self.has_selection() {
+        // Output may have removed the selection, which doesn't end mark mode
+        if self.mark.is_some() || self.has_selection() {
             self.clear_selection();
         }
         if k.key == Key::Named(NamedKey::Enter) && self.profile.auto_mark_prompts {

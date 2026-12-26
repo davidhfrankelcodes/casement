@@ -275,7 +275,10 @@ impl App {
                     self.rename = None;
                 } else if e.lost_focus() {
                     let title = std::mem::take(text);
-                    self.tabs[i].title = (!title.trim().is_empty()).then_some(title);
+                    // Left as it was, it can go on following the program
+                    if title != self.tabs[i].title() {
+                        self.tabs[i].title = (!title.trim().is_empty()).then_some(title);
+                    }
                     self.rename = None;
                 }
             } else {
