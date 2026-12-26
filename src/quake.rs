@@ -8,7 +8,7 @@ use std::process::Command;
 
 /// The window's name, as in Windows Terminal.
 pub const NAME: &str = "_quake";
-pub const APP_ID: &str = "casement-quake";
+pub const APP_ID: &str = "sashlight-quake";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Show {
@@ -24,7 +24,7 @@ pub fn on_hyprland() -> bool {
 /// Rules that place the window. Sent on every use, because reloading Hyprland's config drops them
 /// and the size depends on the monitor.
 const RULES: &str = r#"
-local WS, NAME = "special:casement-quake", "casement-quake"
+local WS, NAME = "special:sashlight-quake", "sashlight-quake"
 local here, open = hl.get_active_monitor(), nil
 for _, m in ipairs(hl.get_monitors()) do
   local s = m.active_special_workspace
@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn scripts_use_one_workspace_and_app_id() {
         assert!(RULES.contains(&format!("\"{APP_ID}\"")) && RULES.contains(&format!("\"special:{APP_ID}\"")));
-        assert!(prepare_script().contains("^casement-quake$"));
+        assert!(prepare_script().contains("^sashlight-quake$"));
         assert!(show_script(Show::Toggle, 42).contains("pid:42"));
         // Hiding must not drag a window back that was deliberately moved away
         assert!(!show_script(Show::Off, 42).contains("window.move"));

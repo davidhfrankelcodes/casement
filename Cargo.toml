@@ -1,10 +1,10 @@
 [package]
-name = "casement"
+name = "sashlight"
 version = "0.2.0"
 edition = "2024"
 description = "A Linux terminal emulator with the Windows Terminal experience: settings.json, settings UI, tabs, panes and a command palette"
 license = "MIT"
-repository = "https://github.com/davidhfrankelcodes/casement"
+repository = "https://github.com/davidhfrankelcodes/sashlight"
 readme = "README.md"
 keywords = ["terminal", "emulator", "wayland", "x11", "linux"]
 categories = ["command-line-utilities"]

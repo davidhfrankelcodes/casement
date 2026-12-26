@@ -97,7 +97,7 @@ pub enum Origin {
 }
 
 /// Tells a window started to restore another one which that is.
-pub const RESTORE_ENV: &str = "CASEMENT_RESTORE";
+pub const RESTORE_ENV: &str = "SASHLIGHT_RESTORE";
 
 /// How often to check for a changed layout, and to save text that has changed.
 const SAVE_LAYOUT: Duration = Duration::from_secs(10);
@@ -1268,7 +1268,7 @@ impl App {
 
     fn new_window(&mut self, actions: Option<Value>) {
         match actions {
-            Some(a) => self.start_window(&[("CASEMENT_STARTUP", a.to_string())]),
+            Some(a) => self.start_window(&[("SASHLIGHT_STARTUP", a.to_string())]),
             None => self.start_window(&[]),
         }
     }
@@ -1277,7 +1277,7 @@ impl App {
         self.start(&["-w".into(), "new".into()], env);
     }
 
-    /// Run another Casement.
+    /// Run another Sashlight.
     fn start(&mut self, args: &[String], env: &[(&str, String)]) {
         if cfg!(test) {
             return;
@@ -1631,9 +1631,9 @@ impl App {
             self.placing = None;
         }
         let t = if self.settings.globals.show_terminal_title_in_titlebar {
-            self.tab().map_or("Casement".into(), |t| t.title())
+            self.tab().map_or("Sashlight".into(), |t| t.title())
         } else {
-            "Casement".into()
+            "Sashlight".into()
         };
         if t != self.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(t.clone()));
@@ -2252,7 +2252,7 @@ impl App {
                     keep &= !n;
                 }
                 Dialog::About => {
-                    ui.heading("Casement");
+                    ui.heading("Sashlight");
                     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
                     ui.add_space(6.0);
                     ui.label("A terminal for Linux in the style of Windows Terminal. It is an independent project, not affiliated with Microsoft.");
@@ -2561,7 +2561,7 @@ fn ring(sound: Option<&Value>) {
 
 fn notify(title: &str, body: &str) {
     if !cfg!(test) {
-        run_detached("notify-send", &["--app-name=Casement", "--", title, body]);
+        run_detached("notify-send", &["--app-name=Sashlight", "--", title, body]);
     }
 }
 

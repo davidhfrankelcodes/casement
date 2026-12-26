@@ -43,7 +43,9 @@ impl Window {
 const TOGETHER: u64 = 10_000;
 
 /// Raise this when `Saved` changes, so that older files are ignored rather than misread.
-pub const FORMAT: &str = "casement text 1\n";
+pub const FORMAT: &str = "sashlight text 1\n";
+/// The same format from before the program was renamed. Drop it when raising `FORMAT`.
+const OLD_FORMAT: &str = "casement text 1\n";
 
 fn dir() -> PathBuf {
     crate::settings::state_dir()
@@ -78,7 +80,7 @@ pub fn update(f: impl FnOnce(&mut State)) {
         Ok(())
     });
     if let Err(e) = r {
-        eprintln!("casement: could not update {}: {e}", dir().join("state.json").display());
+        eprintln!("sashlight: could not update {}: {e}", dir().join("state.json").display());
     }
 }
 
@@ -93,7 +95,7 @@ fn now() -> u64 {
 /// Remember a window by its `id`, and the text of its panes when `text` is given.
 pub fn save_window(w: Window, text: Option<Vec<Saved>>, closing: bool) {
     if let Err(e) = save_window_in(&dir(), w, text, closing.then(now)) {
-        eprintln!("casement: could not save the window: {e}");
+        eprintln!("sashlight: could not save the window: {e}");
     }
 }
 
@@ -125,7 +127,7 @@ fn save_window_in(dir: &Path, mut w: Window, text: Option<Vec<Saved>>, closed: O
 /// The windows that were open last time, the last one closed first. The rest are forgotten.
 pub fn reopen() -> Vec<Window> {
     reopen_in(&dir()).unwrap_or_else(|e| {
-        eprintln!("casement: could not restore the last windows: {e}");
+        eprintln!("sashlight: could not restore the last windows: {e}");
         vec![]
     })
 }
@@ -172,7 +174,8 @@ pub fn load_text(w: &Window) -> Vec<Saved> {
 
 fn load_text_from(dir: &Path, w: &Window) -> Vec<Saved> {
     let Some(data) = w.text.as_ref().and_then(|n| std::fs::read(dir.join(n)).ok()) else { return vec![] };
-    data.strip_prefix(FORMAT.as_bytes()).and_then(|d| postcard::from_bytes(d).ok()).unwrap_or_default()
+    let data = data.strip_prefix(FORMAT.as_bytes()).or_else(|| data.strip_prefix(OLD_FORMAT.as_bytes()));
+    data.and_then(|d| postcard::from_bytes(d).ok()).unwrap_or_default()
 }
 
 /// Forget what the settings no longer ask to be kept.
@@ -223,7 +226,7 @@ mod tests {
         let ours = d.join(w.text.as_ref().unwrap());
         assert_eq!(std::fs::metadata(&ours).unwrap().permissions().mode() & 0o777, 0o600);
         // Damaged or foreign files are ignored
-        for bad in ["", "casement text 0\n\x01", "casement text 1\n\x05\x05"] {
+        for bad in ["", "sashlight text 0\n\x01", "sashlight text 1\n\x05\x05"] {
             std::fs::write(&ours, bad).unwrap();
             assert!(load_text_from(d, w).is_empty());
         }

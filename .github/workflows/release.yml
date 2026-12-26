@@ -48,15 +48,15 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          name="casement-$GITHUB_REF_NAME-linux-$ARCH"
+          name="sashlight-$GITHUB_REF_NAME-linux-$ARCH"
           PREFIX="$PWD/$name" ./install.sh
-          "$name/bin/casement" --version
-          install -Dm644 -t "$name/share/doc/casement" README.md LICENSE
+          "$name/bin/sashlight" --version
+          install -Dm644 -t "$name/share/doc/sashlight" README.md LICENSE
           tar czf "$name.tar.gz" --owner=0 --group=0 "$name"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.arch }}
-          path: casement-*.tar.gz
+          path: sashlight-*.tar.gz
           if-no-files-found: error
 
   publish:
@@ -73,10 +73,10 @@ jobs:
         with:
           pattern: package-*
           merge-multiple: true
-      - run: sha256sum casement-*.tar.gz | tee SHA256SUMS
+      - run: sha256sum sashlight-*.tar.gz | tee SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: casement-*.tar.gz
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes casement-*.tar.gz SHA256SUMS
+          subject-path: sashlight-*.tar.gz
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes sashlight-*.tar.gz SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}

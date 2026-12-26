@@ -1,5 +1,5 @@
 //! Drives the whole app without a window: real shells, real key events, real rendering.
-//! Set CASEMENT_SHOTS to a directory to save what each test ends up looking like.
+//! Set SASHLIGHT_SHOTS to a directory to save what each test ends up looking like.
 
 use crate::actions::{Action, Chord};
 use crate::app::{App, Origin};
@@ -125,7 +125,7 @@ impl Ui {
     fn shot(&mut self, name: &str) -> image::RgbaImage {
         self.steps(2);
         let img = self.h.render().unwrap();
-        if let Some(d) = std::env::var_os("CASEMENT_SHOTS") {
+        if let Some(d) = std::env::var_os("SASHLIGHT_SHOTS") {
             img.save(std::path::Path::new(&d).join(format!("{name}.png"))).unwrap();
         }
         img
@@ -543,7 +543,7 @@ fn a_refused_tab_can_be_taken_back() {
     let ctx = u.h.ctx.clone();
     let p = u.app().detach_tab(&ctx, 0).unwrap();
     let (mut a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
-    std::io::Write::write_all(&mut b, b"that window runs a different version of Casement\n").unwrap();
+    std::io::Write::write_all(&mut b, b"that window runs a different version of Sashlight\n").unwrap();
     assert!(crate::transfer::send(&mut a, &p).unwrap_err().to_string().contains("different version"));
     u.app().adopt(&ctx, p, Some(0));
     u.steps(2);

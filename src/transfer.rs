@@ -1,4 +1,4 @@
-//! Handing a tab, with its running programs, to another Casement process.
+//! Handing a tab, with its running programs, to another Sashlight process.
 //!
 //! The sender writes a line naming its version. If the receiver answers "go", the tab follows: its
 //! file descriptors alongside a length, then the serialized `Contents`. The receiver answers "ok"
@@ -13,7 +13,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 /// Tells a window started for a torn-off tab which descriptor to read it from.
-pub const ENV: &str = "CASEMENT_ADOPT_FD";
+pub const ENV: &str = "SASHLIGHT_ADOPT_FD";
 /// The kernel passes at most 253 descriptors at once, and a pane needs three.
 pub const MAX_PANES: usize = 80;
 

@@ -1,4 +1,4 @@
-// Casement's built-in defaults. This file is compiled into the program and is READ-ONLY:
+// Sashlight's built-in defaults. This file is compiled into the program and is READ-ONLY:
 // put your changes in settings.json, which is layered on top of this one.
 {
     "defaultProfile": "",

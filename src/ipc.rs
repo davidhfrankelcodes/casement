@@ -1,4 +1,4 @@
-//! Finding and talking to other Casement windows, for `-w` and `windowingBehavior`.
+//! Finding and talking to other Sashlight windows, for `-w` and `windowingBehavior`.
 //! Each window is a process that owns a socket and a small info file next to it.
 
 use crate::actions::Action;
@@ -12,11 +12,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("CASEMENT_CONFIG_DIR") {
+    if let Some(d) = std::env::var_os("SASHLIGHT_CONFIG_DIR") {
         return PathBuf::from(d).join("run");
     }
     match std::env::var_os("XDG_RUNTIME_DIR") {
-        Some(d) => PathBuf::from(d).join("casement"),
+        Some(d) => PathBuf::from(d).join("sashlight"),
         None => crate::settings::state_dir().join("run"),
     }
 }
@@ -131,7 +131,7 @@ fn hear(s: &mut UnixStream) -> Result<Option<Message>, String> {
     } else if v == transfer::hello() {
         return transfer::receive(s).map(|p| Some(Message::Adopt(p))).map_err(|e| e.to_string());
     }
-    Err("that window runs a different version of Casement".into())
+    Err("that window runs a different version of Sashlight".into())
 }
 
 pub struct Server {

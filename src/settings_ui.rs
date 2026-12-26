@@ -66,7 +66,7 @@ const STARTUP: &[Field] = &[
     Field("defaultProfile", "Default profile", "Opens when you click the + button or press the new tab shortcut.", Profile),
     Field(
         "firstWindowPreference",
-        "When Casement starts",
+        "When Sashlight starts",
         "What to show when the first window opens.",
         Enum(&[
             ("defaultProfile", "Open a tab with the default profile"),
@@ -78,7 +78,7 @@ const STARTUP: &[Field] = &[
     Field(
         "windowingBehavior",
         "New instance behavior",
-        "What running casement does when a window is already open.",
+        "What running sashlight does when a window is already open.",
         Enum(&[
             ("useNew", "Open a new window"),
             ("useAnyExisting", "Attach to the last used window"),
@@ -788,7 +788,7 @@ impl SettingsUi {
         let size = GridSize { cols: 46, rows: 6 };
         let s = self.preview.get_or_insert_with(|| {
             let (s, _) = Session::blank(p, " ", size, (8, 16), ui.ctx());
-            s.print("Casement\r\n\x1b[32muser@linux\x1b[m:\x1b[94m~/src\x1b[m$ \x1b[1mls\x1b[m -> \u{256d}\u{2500}\u{2500}\u{256e} != \u{2588}\u{2593}\u{2592}\u{2591} \u{1f980}\r\n\x1b[30m\u{2588}\u{2588}\x1b[31m\u{2588}\u{2588}\x1b[32m\u{2588}\u{2588}\x1b[33m\u{2588}\u{2588}\x1b[34m\u{2588}\u{2588}\x1b[35m\u{2588}\u{2588}\x1b[36m\u{2588}\u{2588}\x1b[37m\u{2588}\u{2588}\r\n\x1b[90m\u{2588}\u{2588}\x1b[91m\u{2588}\u{2588}\x1b[92m\u{2588}\u{2588}\x1b[93m\u{2588}\u{2588}\x1b[94m\u{2588}\u{2588}\x1b[95m\u{2588}\u{2588}\x1b[96m\u{2588}\u{2588}\x1b[97m\u{2588}\u{2588}\x1b[m\r\n\x1b[32muser@linux\x1b[m:\x1b[94m~/src\x1b[m$ ");
+            s.print("Sashlight\r\n\x1b[32muser@linux\x1b[m:\x1b[94m~/src\x1b[m$ \x1b[1mls\x1b[m -> \u{256d}\u{2500}\u{2500}\u{256e} != \u{2588}\u{2593}\u{2592}\u{2591} \u{1f980}\r\n\x1b[30m\u{2588}\u{2588}\x1b[31m\u{2588}\u{2588}\x1b[32m\u{2588}\u{2588}\x1b[33m\u{2588}\u{2588}\x1b[34m\u{2588}\u{2588}\x1b[35m\u{2588}\u{2588}\x1b[36m\u{2588}\u{2588}\x1b[37m\u{2588}\u{2588}\r\n\x1b[90m\u{2588}\u{2588}\x1b[91m\u{2588}\u{2588}\x1b[92m\u{2588}\u{2588}\x1b[93m\u{2588}\u{2588}\x1b[94m\u{2588}\u{2588}\x1b[95m\u{2588}\u{2588}\x1b[96m\u{2588}\u{2588}\x1b[97m\u{2588}\u{2588}\x1b[m\r\n\x1b[32muser@linux\x1b[m:\x1b[94m~/src\x1b[m$ ");
             s
         });
         let look = Look::for_profile(p, r, dark);
