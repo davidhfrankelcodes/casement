@@ -2,7 +2,7 @@
 
 use crate::clip;
 use crate::input::{self, KeyEv};
-use crate::session::{self, Fds, GridSize, Mark, Outcome, Saved, Session, Term, TermEvent, is_mark_uri};
+use crate::session::{self, Fds, GridSize, Mark, Outcome, Saved, Session, Term, TermEvent, is_private_uri};
 use crate::settings::{Profile, ScrollbarState, Settings, Stretch, expand};
 use crate::text::{Draw, Engine, Look};
 use crate::tree::PaneId;
@@ -617,6 +617,7 @@ impl Pane {
             highlights,
             link: self.link.as_ref().map(|l| (l.0, l.1)),
             builtin_glyphs: shown.font.builtin_glyphs,
+            images: self.session.shared.images.lock().unwrap().visible(),
         };
         env.engine.paint_term(&painter, origin, face, &self.session.term.lock(), &look, &draw);
         self.look = Some(look);
@@ -1079,7 +1080,7 @@ pub fn find_link(t: &Term, p: Point, detect: bool) -> Option<(Point, Point, Stri
         // History was cleared since the pointer's position was looked up
         return None;
     }
-    if let Some(h) = grid[p].hyperlink().filter(|h| !is_mark_uri(h.uri())) {
+    if let Some(h) = grid[p].hyperlink().filter(|h| !is_private_uri(h.uri())) {
         let same = |q: Point| grid[q].hyperlink().is_some_and(|o| o == h);
         let (mut a, mut b) = (p, p);
         while a.column.0 > 0 && same(Point::new(a.line, a.column - 1)) {

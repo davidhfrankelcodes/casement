@@ -2,6 +2,7 @@
 
 use crate::cli::split_words;
 use crate::settings::{Profile, expand};
+use crate::sixel::{self, Image, Images};
 use crate::snapshot::{Snapshot, Text};
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -54,7 +55,12 @@ fn untag<'a>(uri: &'a str, kind: &str) -> Option<&'a str> {
     uri.strip_prefix(kind).or_else(|| uri.strip_prefix("casement-")?.strip_prefix(kind.strip_prefix("sashlight-")?))
 }
 
-pub fn is_mark_uri(uri: &str) -> bool {
+/// Links that are really tags, which nobody should see.
+pub fn is_private_uri(uri: &str) -> bool {
+    is_mark_uri(uri) || sixel::is_tag(uri)
+}
+
+fn is_mark_uri(uri: &str) -> bool {
     untag(uri, PROMPT).or(untag(uri, COMMAND)).is_some()
 }
 
@@ -94,6 +100,8 @@ pub struct Shared {
     mark_id: AtomicU32,
     exits: Mutex<HashMap<u32, Outcome>>,
     pub integrated: AtomicBool,
+    pub images: Mutex<Images>,
+    fixed_images: AtomicBool,
     exit: Mutex<Exit>,
     ctx: egui::Context,
 }
@@ -118,6 +126,9 @@ pub struct State {
     mark_id: u32,
     exits: Vec<(u32, Outcome)>,
     integrated: bool,
+    images: Vec<Image>,
+    /// Whether images go to the top left corner instead of the cursor (DECSDM).
+    fixed_images: bool,
     /// Output that was read but not shown yet.
     unread: Vec<u8>,
 }
@@ -156,6 +167,8 @@ impl EventListener for Proxy {
             Event::Bell => push(TermEvent::Bell),
             Event::ClipboardStore(_, s) => push(TermEvent::Copy(s)),
             Event::PtyWrite(s) => {
+                // A VT220 with sixel images and colors
+                let s = if s == "\x1b[?6c" { "\x1b[?62;4;22c".into() } else { s };
                 let _ = self.tx.send(s.into_bytes());
             }
             Event::ColorRequest(i, f) => {
@@ -238,6 +251,8 @@ impl Session {
             mark_id: AtomicU32::new(0),
             exits: Default::default(),
             integrated: AtomicBool::new(false),
+            images: Default::default(),
+            fixed_images: AtomicBool::new(false),
             exit: Default::default(),
             ctx: ctx.clone(),
         });
@@ -366,9 +381,9 @@ impl Session {
             }
         });
         let drained = Arc::new(AtomicBool::new(false));
-        let (term, shared, done) = (self.term.clone(), self.shared.clone(), drained.clone());
+        let (term, shared, done, tx) = (self.term.clone(), self.shared.clone(), drained.clone(), self.tx.clone());
         let thread = std::thread::spawn(move || {
-            let rest = read_loop(reader, &stopped.into(), unread, &term, &shared);
+            let rest = read_loop(reader, &stopped.into(), unread, &term, &shared, &tx);
             done.store(true, Relaxed);
             rest
         });
@@ -428,6 +443,10 @@ impl Session {
         // From here on, dropping this session must not hang up the program
         self.pty = None;
         let status = self.shared.exit.lock().unwrap().status.filter(|_| !self.exited);
+        let images = {
+            let t = self.term.lock();
+            self.shared.images.lock().unwrap().take(&t)
+        };
         let state = State {
             screen: Snapshot::take(&mut self.term.lock()),
             pid: self.pid.filter(|_| fds.is_some()),
@@ -438,6 +457,8 @@ impl Session {
             mark_id: self.shared.mark_id.load(Relaxed),
             exits: self.shared.exits.lock().unwrap().iter().map(|(k, v)| (*k, *v)).collect(),
             integrated: self.shared.integrated.load(Relaxed),
+            images,
+            fixed_images: self.shared.fixed_images.load(Relaxed),
             unread,
         };
         Ok((state, fds))
@@ -453,6 +474,8 @@ impl Session {
         *s.shared.progress.lock().unwrap() = state.progress;
         s.shared.mark_id.store(state.mark_id, Relaxed);
         s.shared.integrated.store(state.integrated, Relaxed);
+        s.shared.images.lock().unwrap().put(state.images);
+        s.shared.fixed_images.store(state.fixed_images, Relaxed);
         s.shared.exits.lock().unwrap().extend(state.exits);
         s.exited = state.exited;
         if let Some(r) = state.status {
@@ -692,18 +715,32 @@ impl Drop for Session {
 
 /// Show output until it ends, or until the other end of `stop` closes. In that case, returns output
 /// that was read but not shown, because the parser couldn't be left in the middle of a sequence.
-fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<Term>, shared: &Shared) -> Vec<u8> {
+fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<Term>, shared: &Shared, tx: &Sender<Vec<u8>>) -> Vec<u8> {
     let mut buf = vec![0u8; 1 << 16];
     let mut parser: Processor = Processor::new();
     let mut scanner = Scanner::default();
     let show = |parser: &mut Processor, scanner: &mut Scanner, data: &[u8]| {
+        let found = scanner.scan(data);
         {
             let mut t = term.lock();
             let mut from = 0;
-            for (end, osc) in scanner.scan(data) {
+            for (end, found) in found {
                 parser.advance(&mut *t, &data[from..end]);
                 from = end;
-                handle_osc(&osc, &mut t, shared);
+                match found {
+                    Found::Osc(osc) => handle_osc(&osc, &mut t, shared),
+                    Found::Csi(csi) => handle_csi(&csi, shared, tx),
+                    Found::Reset => shared.fixed_images.store(false, Relaxed),
+                    Found::Image(image) => {
+                        // What comes before the image may still be held back, and it decides where the image goes
+                        if parser.sync_timeout().pending_timeout() {
+                            parser.stop_sync(&mut *t);
+                        }
+                        let size = *shared.size.lock().unwrap();
+                        let fixed = shared.fixed_images.load(Relaxed);
+                        shared.images.lock().unwrap().show(&mut t, image, (size.cell_width, size.cell_height), fixed);
+                    }
+                }
             }
             parser.advance(&mut *t, &data[from..]);
             stay_in_history(&mut t);
@@ -767,9 +804,9 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return vec![],
         };
-        // A program that never pauses can be interrupted after any line
+        // A program that never pauses can be interrupted after any line or string, such as an image
         if stopping > 0
-            && let Some(i) = buf[..n].iter().rposition(|b| *b == b'\n')
+            && let Some(i) = (0..n).rev().find(|&i| buf[i] == b'\n' || (i > 0 && buf[i - 1..=i] == *b"\x1b\\"))
         {
             show(&mut parser, &mut scanner, &buf[..=i]);
             if scanner.state == Scan::Ground {
@@ -839,6 +876,31 @@ fn handle_osc(osc: &[u8], term: &mut Term, shared: &Shared) {
     }
 }
 
+/// What programs ask before they send images, as far as alacritty_terminal has no answer.
+fn handle_csi(csi: &str, shared: &Shared, tx: &Sender<Vec<u8>>) {
+    let size = *shared.size.lock().unwrap();
+    let (w, h) = (size.cell_width as u32, size.cell_height as u32);
+    let reply = |s: String| {
+        let _ = tx.send(s.into_bytes());
+    };
+    if csi == "16t" {
+        return reply(format!("\x1b[6;{h};{w}t"));
+    }
+    let Some(kind) = csi.chars().last() else { return };
+    let n: Vec<u32> = csi.trim_start_matches('?').trim_end_matches(kind).split(';').map(|n| n.parse().unwrap_or(0)).collect();
+    match kind {
+        'h' | 'l' => shared.fixed_images.store(kind == 'h', Relaxed),
+        // The number of colors, and the largest image
+        'S' => match (n.first(), n.get(1)) {
+            (Some(1), Some(1..=4)) => reply("\x1b[?1;0;256S".into()),
+            (Some(2), Some(1..=4)) => reply(format!("\x1b[?2;0;{};{}S", w * size.num_cols as u32, h * size.num_lines as u32)),
+            (Some(1 | 2), _) => reply(format!("\x1b[?{};2S", n[0])),
+            _ => reply(format!("\x1b[?{};1S", n[0])),
+        },
+        _ => {}
+    }
+}
+
 fn is_this_machine(host: &str) -> bool {
     let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     let short = |h: &str| h.trim().split('.').next().unwrap_or("").to_lowercase();
@@ -856,7 +918,19 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Finds complete OSC strings in the byte stream, across read boundaries.
+/// Something in the output that alacritty_terminal doesn't deal with.
+enum Found {
+    Osc(Vec<u8>),
+    /// A control sequence without its ESC [.
+    Csi(String),
+    Image(Image),
+    Reset,
+}
+
+/// The most bytes of an image. Longer ones are ignored.
+const MAX_IMAGE: usize = 64 << 20;
+
+/// Finds complete OSC strings, images and some control sequences in the byte stream, across read boundaries.
 #[derive(Default)]
 struct Scanner {
     state: Scan,
@@ -868,16 +942,21 @@ enum Scan {
     #[default]
     Ground,
     Esc,
+    Csi,
     Osc,
     OscEsc,
+    /// Inside the parameters of a DCS.
+    Dcs,
+    Sixel,
+    SixelEsc,
     /// Inside DCS, APC, PM or SOS, whose payload may contain anything.
     Other,
     OtherEsc,
 }
 
 impl Scanner {
-    /// Offsets just past each OSC terminator, with the OSC's contents.
-    fn scan(&mut self, data: &[u8]) -> Vec<(usize, Vec<u8>)> {
+    /// What was found, with the offsets just past each.
+    fn scan(&mut self, data: &[u8]) -> Vec<(usize, Found)> {
         let mut out = vec![];
         let mut i = 0;
         while i < data.len() {
@@ -896,14 +975,82 @@ impl Scanner {
                             self.buf.clear();
                             Scan::Osc
                         }
-                        b'P' | b'_' | b'^' | b'X' => Scan::Other,
+                        b'[' => {
+                            self.buf.clear();
+                            Scan::Csi
+                        }
+                        b'P' => {
+                            self.buf.clear();
+                            Scan::Dcs
+                        }
+                        b'c' => {
+                            out.push((i + 1, Found::Reset));
+                            Scan::Ground
+                        }
+                        b'_' | b'^' | b'X' => Scan::Other,
                         0x1b => Scan::Esc,
                         _ => Scan::Ground,
                     }
                 }
                 Scan::Osc | Scan::OscEsc if b == 0x07 || (self.state == Scan::OscEsc && b == b'\\') => {
-                    out.push((i + 1, std::mem::take(&mut self.buf)));
+                    out.push((i + 1, Found::Osc(std::mem::take(&mut self.buf))));
                     self.state = Scan::Ground;
+                }
+                Scan::Csi => match b {
+                    0x1b => self.state = Scan::Esc,
+                    0x18 | 0x1a => self.state = Scan::Ground,
+                    0x20..=0x3f if self.buf.len() < 32 => self.buf.push(b),
+                    0x20..=0x3f => {}
+                    0x40..=0x7e => {
+                        self.state = Scan::Ground;
+                        self.buf.push(b);
+                        let s = String::from_utf8_lossy(&self.buf);
+                        let mode = |s: &str| s.split(';').any(|n| n == "80");
+                        let ours = match b {
+                            b't' => s == "16t",
+                            b'S' => s.starts_with('?'),
+                            b'h' | b'l' => s.strip_prefix('?').is_some_and(|s| mode(&s[..s.len() - 1])),
+                            _ => false,
+                        };
+                        if ours {
+                            out.push((i + 1, Found::Csi(s.into_owned())));
+                        }
+                    }
+                    _ => {}
+                },
+                Scan::Dcs => match b {
+                    0x1b => self.state = Scan::OtherEsc,
+                    0x18 | 0x1a => self.state = Scan::Ground,
+                    b'q' => {
+                        self.buf.push(b);
+                        self.state = Scan::Sixel;
+                    }
+                    b'0'..=b'9' | b';' if self.buf.len() < 64 => self.buf.push(b),
+                    _ => self.state = Scan::Other,
+                },
+                Scan::Sixel => {
+                    let n = data[i..].iter().position(|b| matches!(b, 0x1b | 0x18 | 0x1a)).unwrap_or(data.len() - i);
+                    if self.buf.len() + n > MAX_IMAGE {
+                        self.buf = vec![];
+                        self.state = Scan::Other;
+                        continue;
+                    }
+                    self.buf.extend_from_slice(&data[i..i + n]);
+                    i += n;
+                    match data.get(i) {
+                        Some(0x1b) => self.state = Scan::SixelEsc,
+                        Some(_) => self.state = Scan::Ground,
+                        None => {}
+                    }
+                }
+                Scan::SixelEsc => {
+                    let dcs = std::mem::take(&mut self.buf);
+                    if b != b'\\' {
+                        self.state = Scan::Esc;
+                        continue;
+                    }
+                    self.state = Scan::Ground;
+                    out.extend(sixel::decode(&dcs).map(|image| (i + 1, Found::Image(image))));
                 }
                 Scan::Osc => match b {
                     0x1b => self.state = Scan::OscEsc,
@@ -943,7 +1090,16 @@ pub mod tests {
 
     fn oscs(chunks: &[&[u8]]) -> Vec<String> {
         let mut s = Scanner::default();
-        chunks.iter().flat_map(|c| s.scan(c)).map(|(_, o)| String::from_utf8(o).unwrap()).collect()
+        chunks
+            .iter()
+            .flat_map(|c| s.scan(c))
+            .map(|(_, f)| match f {
+                Found::Osc(o) => String::from_utf8(o).unwrap(),
+                Found::Csi(s) => s,
+                Found::Image(i) => format!("{}x{}", i.width, i.height),
+                Found::Reset => "reset".into(),
+            })
+            .collect()
     }
 
     #[test]
@@ -952,6 +1108,9 @@ pub mod tests {
         assert_eq!(oscs(&[b"\x1b", b"]13", b"3;B\x1b", b"\\"]), ["133;B"]);
         assert_eq!(oscs(&[b"\x1bP\x1b[1m]133;A\x07\x1b\\\x1b]9;hi\x07"]), ["9;hi"]);
         assert_eq!(oscs(&[b"\x1b]0;unterminated\x1b[31mred\x1b]133;C\x07"]), ["133;C"]);
+        assert_eq!(oscs(&[b"\x1bP0;1", b";0q\"1;1#", b"1!20~-~\x1b", b"\\\x1b]9;a\x07"]), ["20x12", "9;a"]);
+        assert_eq!(oscs(&[b"\x1bP+q544e\x1b\\\x1bP$qm\x1b\\\x1bPq~\x18\x1b]9;a\x07"]), ["9;a"]);
+        assert_eq!(oscs(&[b"\x1b[16t\x1b[?2;1;0S\x1b[3S\x1b[?25;", b"80h\x1b[?25l\x1b[80h\x1bc"]), ["16t", "?2;1;0S", "?25;80h", "reset"]);
         let mut s = Scanner::default();
         assert_eq!(s.scan(b"ab\x1b]1\x07cd")[0].0, 6);
     }
@@ -1188,6 +1347,105 @@ pub mod tests {
     }
 
     /// Files written by one version are read by the next. If this fails, raise `state::FORMAT`.
+    /// The image cells of the screen and history, as (line, column, image column, image row).
+    fn tags(s: &Session) -> Vec<(i32, usize, usize, usize)> {
+        let t = s.term.lock();
+        let all = (t.topmost_line().0..=t.bottommost_line().0).flat_map(|l| (0..t.columns()).map(move |c| (l, c)));
+        all.filter_map(|(l, c)| sixel::at(&t.grid()[Line(l)][Column(c)]).map(|(_, x, y)| (l, c, x, y))).collect()
+    }
+
+    /// A shell command that shows a red image of this many pixels. Cells are 8 by 16.
+    fn red(w: usize, h: usize) -> String {
+        assert_eq!(h % 6, 0);
+        format!("\\033P0;1q\\0421;1;{w};{h}#1;2;100;0;0{}\\033\\134", format!("#1!{w}~-").repeat(h / 6))
+    }
+
+    #[test]
+    fn images_scroll_and_are_overwritten_like_text() {
+        // 3 by 3 cells at column 2, on the last of 10 lines
+        let s = run(&format!("sh -c 'printf \"\\033[10;3H{}\\r\\nabc\"'", red(20, 42)));
+        see(&s, "abc");
+        let mut want: Vec<_> = (0..9).map(|i| (6 + i / 3, 2 + i as usize % 3, i as usize % 3, i as usize / 3)).collect();
+        assert_eq!(tags(&s), want);
+        assert_eq!(s.term.lock().grid().cursor.point.line, Line(9));
+        // The text went below the image. Now over the middle of it, and then all of it into the history
+        s.print("\x1b[8;4Hx");
+        want.remove(4);
+        assert_eq!(tags(&s), want);
+        s.print("\x1b[10;1H\n\n\n\n\n\n\n\n");
+        want.iter_mut().for_each(|t| t.0 -= 8);
+        assert_eq!(tags(&s), want);
+        assert_eq!(s.shared.images.lock().unwrap().visible().len(), 1);
+    }
+
+    #[test]
+    fn images_can_stay_in_the_corner() {
+        let s = run(&format!("sh -c 'printf \"\\033[?80h\\033[5;5H{}here\"'", red(16, 36)));
+        see(&s, "here");
+        assert_eq!(tags(&s), [(0, 0, 0, 0), (0, 1, 1, 0), (1, 0, 0, 1), (1, 1, 1, 1), (2, 0, 0, 2), (2, 1, 1, 2)]);
+        assert!(s.text().lines().nth(4).unwrap().starts_with("    here"), "{}", s.text());
+    }
+
+    #[test]
+    fn images_come_after_text_that_is_held_back() {
+        let s = run(&format!("sh -c 'printf \"\\033[?2026h\\033[4;1Hab{}\\033[?2026l\\r\\nend\"'", red(8, 12)));
+        see(&s, "end");
+        assert_eq!(tags(&s), [(3, 2, 0, 0)]);
+    }
+
+    #[test]
+    fn unused_images_are_dropped() {
+        let (w, h) = (1200, 1200);
+        let s = run("cat");
+        let image = || sixel::decode(format!("0;1q\"1;1;{w};{h}#1~").as_bytes()).unwrap();
+        for i in 0..40 {
+            let mut t = s.term.lock();
+            t.grid_mut().cursor.point = Point::new(Line(0), Column(0));
+            s.shared.images.lock().unwrap().show(&mut t, image(), (200, 200), i % 2 == 0);
+        }
+        // Each is 5.8 MB, and the unused ones go whenever 64 MB have come together
+        let n = s.shared.images.lock().unwrap().visible().len();
+        assert!((1..=13).contains(&n), "{n}");
+    }
+
+    #[test]
+    fn a_moved_terminal_keeps_its_images() {
+        let s = run(&format!("sh -c 'printf \"{}\\r\\nready\"; read x'", red(20, 42)));
+        see(&s, "ready");
+        let (before, pixels) = (tags(&s), |s: &Session| {
+            let v = s.shared.images.lock().unwrap().visible();
+            v.into_iter().map(|(id, i)| (id, i.width, i.rgba.clone())).collect::<Vec<_>>()
+        });
+        let was = pixels(&s);
+        assert_eq!((before.len(), was.len()), (9, 1));
+        let s = moved(s);
+        assert_eq!(tags(&s), before);
+        assert!(pixels(&s) == was);
+    }
+
+    #[test]
+    fn saved_text_has_no_images() {
+        let p = Settings::from_text("/x".into(), "{}".into()).profiles[0].clone();
+        let s = run(&format!("sh -c 'printf \"a{}b\\r\\nready\"'", red(20, 42)));
+        see(&s, "ready");
+        let saved = s.saver()();
+        assert!(!tags(&s).is_empty());
+        let mut t = Session::blank(&p, " ", s.size, (8, 16), &egui::Context::default()).0;
+        saved.text.restore(&mut t.term.lock());
+        assert_eq!(tags(&t), []);
+        assert!(t.text().contains("ready") && t.text().starts_with('a'), "{}", t.text());
+        t.exited = true;
+    }
+
+    #[test]
+    fn programs_can_ask_about_images() {
+        let ask = "\\033[c\\033[16t\\033[?1;1;0S\\033[?2;1;0S\\033[?9;1;0S";
+        let s = run(&format!("sh -c 'stty raw -echo; printf \"{ask}\"; head -c 53 | tr \"\\033\" E; printf .'"));
+        see(&s, ".");
+        let text = s.text().replace('\n', "");
+        assert!(text.contains("E[?62;4;22cE[6;16;8tE[?1;0;256SE[?2;0;320;160SE[?9;1S"), "{text}");
+    }
+
     #[test]
     fn marks_from_before_the_new_name_still_work() {
         let p = Settings::from_text("/x".into(), "{}".into()).profiles[0].clone();

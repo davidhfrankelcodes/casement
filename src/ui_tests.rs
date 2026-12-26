@@ -147,6 +147,9 @@ pub const BITS: &[&str] = &[
     "日本語",
     "🦀",
     "e\u{301}",
+    "\x1bP0;1q\"1;1;60;30#1;2;90;50;0!60~-!60~\x1b\\",
+    "\x1b[?80h",
+    "\x1b[?80l",
     "https://a.b/c?d=(e) ",
     "┌─╖█▒",
     "\x1b[2J",
@@ -1280,6 +1283,29 @@ fn the_snippets_list_keeps_up() {
     u.see("quick9");
     let text = u.text();
     assert_eq!((text.matches("only8").count(), text.matches("quick9").count()), (1, 1), "{text}");
+}
+
+#[test]
+fn draws_images() {
+    let mut u = start(json!({}));
+    u.see("$");
+    // Red above blue, each 24 dots high, then a transparent part
+    let image = "\\033P9;1q#1;2;100;0;0!90~-!90~-!90~-!90~-#2;2;0;0;100!90~-!90~-!90~-!90~-!90?-\\033\\134";
+    u.type_line(&format!("clear; printf '{image}\\r\\n\\n\\n\\nbelow\\n'"));
+    u.see("below");
+    let count = |i: &image::RgbaImage, c: [u8; 3]| i.pixels().filter(|p| p.0[..3] == c).count();
+    let img = u.shot("image");
+    // Dot for pixel, whatever the scale of the monitor
+    assert_eq!((count(&img, [255, 0, 0]), count(&img, [0, 0, 255])), (90 * 24, 90 * 24));
+    // Larger text makes for larger images
+    u.run("adjustFontSize", json!({ "delta": 6 }));
+    let img = u.shot("image-zoomed");
+    let (red, blue) = (count(&img, [255, 0, 0]), count(&img, [0, 0, 255]));
+    assert!(red > 90 * 24 * 3 / 2 && blue > 90 * 24 * 3 / 2, "{red} {blue}");
+    // What is selected can be told apart
+    u.run("selectAll", json!({}));
+    let img = u.shot("image-selected");
+    assert_eq!(count(&img, [255, 0, 0]), 0);
 }
 
 #[test]

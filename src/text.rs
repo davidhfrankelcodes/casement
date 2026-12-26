@@ -3,6 +3,7 @@
 use crate::boxdraw::{self, Prim};
 use crate::session::Term;
 use crate::settings::{AdjustColors, Color as SColor, CursorShape, Font, IntenseText, Profile, Scheme, Settings};
+use crate::sixel::{self, Image};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::selection::SelectionRange;
@@ -14,6 +15,7 @@ use cosmic_text::{
 use eframe::egui::{self, Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 const ATLAS: usize = 2048;
 
@@ -65,6 +67,9 @@ pub struct Engine {
     faces: Vec<Face>,
     face_ids: HashMap<FontKey, usize>,
     monospace: String,
+    /// Images on screen, and in which frame each was last drawn.
+    images: HashMap<u64, (TextureHandle, u64)>,
+    frame: u64,
 }
 
 fn system_monospace() -> Option<String> {
@@ -88,6 +93,8 @@ impl Engine {
             shaped: HashMap::new(),
             faces: vec![],
             face_ids: HashMap::new(),
+            images: HashMap::new(),
+            frame: 0,
             monospace,
         }
     }
@@ -113,6 +120,8 @@ impl Engine {
     }
 
     pub fn begin_frame(&mut self, ctx: &egui::Context) {
+        self.frame += 1;
+        self.images.retain(|_, (_, used)| *used + 2 > self.frame);
         if self.texture.is_none() || self.full {
             let mut px = vec![Color32::TRANSPARENT; ATLAS * ATLAS];
             for y in 0..3 {
@@ -296,6 +305,25 @@ impl Engine {
         painter.add(mesh);
     }
 
+    fn image_texture(&mut self, ctx: &egui::Context, i: &Image) -> egui::TextureId {
+        let t = self.images.entry(i.id).or_insert_with(|| {
+            // Leave out pixels if it is too large for the graphics card
+            let step = i.width.max(i.height).div_ceil(ctx.input(|i| i.max_texture_side).max(1));
+            let small = |n: usize| n.div_ceil(step);
+            let img = if step == 1 {
+                ColorImage::from_rgba_unmultiplied([i.width, i.height], &i.rgba)
+            } else {
+                let at = |x: usize, y: usize| &i.rgba[(y * i.width + x) * 4..][..4];
+                let rgba: Vec<u8> =
+                    (0..small(i.height)).flat_map(|y| (0..small(i.width)).flat_map(move |x| at(x * step, y * step))).copied().collect();
+                ColorImage::from_rgba_unmultiplied([small(i.width), small(i.height)], &rgba)
+            };
+            (ctx.load_texture("image", img, TextureOptions::LINEAR), 0)
+        });
+        t.1 = self.frame;
+        t.0.id()
+    }
+
     /// Draw the visible part of `term` with its top left cell at `origin`.
     pub fn paint_term(&mut self, painter: &egui::Painter, origin: Pos2, face: usize, term: &Term, look: &Look, d: &Draw) {
         let ppp = painter.ctx().pixels_per_point();
@@ -307,6 +335,7 @@ impl Engine {
         let mut back = Mesh::with_texture(self.texture.as_ref().unwrap().id());
         let mut front = back.clone();
         let mut extra: Vec<egui::Shape> = vec![];
+        let mut images: Vec<(u64, Mesh)> = vec![];
 
         let (cursor, cursor_shape) = crate::session::cursor(term);
         let cursor_row = cursor.line.0 + offset;
@@ -358,11 +387,30 @@ impl Engine {
                     }
                     cell_style = look.style(cell.flags);
                     let x = o.x + c as f32 * m.w;
+                    if let Some((id, col, row)) = sixel::at(cell)
+                        && let Some(i) = d.images.get(&id)
+                        && col * i.cell.0 < i.width
+                        && row * i.cell.1 < i.height
+                    {
+                        if images.last().is_none_or(|l| l.0 != id) {
+                            images.push((id, Mesh::with_texture(self.image_texture(painter.ctx(), i))));
+                        }
+                        // The part of the image in this cell, whose size may have changed since
+                        let (left, top) = (col * i.cell.0, row * i.cell.1);
+                        let (w, h) = (i.cell.0.min(i.width - left) as f32, i.cell.1.min(i.height - top) as f32);
+                        let size = vec2(w * m.w / i.cell.0 as f32, h * m.h / i.cell.1 as f32);
+                        let whole = vec2(i.width as f32, i.height as f32);
+                        let uv = Rect::from_min_size(pos2(left as f32 / whole.x, top as f32 / whole.y), vec2(w, h) / whole);
+                        quad(&mut images.last_mut().unwrap().1, Rect::from_min_size(pos2(x, y), size), uv, Color32::WHITE, ppp);
+                        if selected {
+                            solid(&mut front, x, y, x + size.x, y + size.y, rgb32(colors.selection).gamma_multiply(0.4), ppp);
+                        }
+                    }
                     let ul = cell.underline_color().map_or(fgs[c], |u| rgb32(colors.get(u)));
                     let link = d.link.is_some_and(|(a, b)| p >= a && p <= b);
                     if cell.flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
                         || link
-                        || cell.hyperlink().is_some_and(|h| !crate::session::is_mark_uri(h.uri()))
+                        || cell.hyperlink().is_some_and(|h| !crate::session::is_private_uri(h.uri()))
                     {
                         decorate(&mut front, cell.flags, link, cell.hyperlink().is_some(), x, y, &m, ul, fgs[c], ppp);
                     }
@@ -448,6 +496,7 @@ impl Engine {
             }
         }
         painter.add(back);
+        painter.extend(images.into_iter().map(|(_, m)| egui::Shape::mesh(m)));
         painter.extend(extra);
         painter.add(front);
         if self.full {
@@ -560,6 +609,7 @@ pub struct Draw {
     pub highlights: Vec<(Point, Point, bool)>,
     pub link: Option<(Point, Point)>,
     pub builtin_glyphs: bool,
+    pub images: HashMap<u64, Arc<Image>>,
 }
 
 /// A profile's colors and cursor, ready to draw with.
