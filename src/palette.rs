@@ -139,7 +139,7 @@ impl Palette {
     pub fn show(&mut self, ctx: &egui::Context, s: &Settings, tabs: &[String], recent: &[String]) -> Pick {
         let mut pick = Pick::Open;
         let screen = ctx.content_rect();
-        let width = 620.0f32.min(screen.width() - 32.0);
+        let width = 620.0f32.min(screen.width() - 32.0).max(80.0);
         let line_mode = self.is_root() && !self.text.trim_start().starts_with('>');
         let mut rows = self.rows(s, tabs, recent);
         let before = self.text.clone();

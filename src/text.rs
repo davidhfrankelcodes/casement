@@ -15,7 +15,7 @@ use cosmic_text::{
 use eframe::egui::{self, Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const ATLAS: usize = 2048;
 
@@ -113,6 +113,26 @@ impl Engine {
         let fams: Vec<cosmic_text::fontdb::Family> = names.iter().map(|n| cosmic_text::fontdb::Family::Name(n)).collect();
         let id = self.fs.db().query(&cosmic_text::fontdb::Query { families: &fams, weight: Weight(weight), ..Default::default() })?;
         self.fs.db().with_face_data(id, |d, i| (d.to_vec(), i))
+    }
+
+    /// Finds fonts for what egui's own text can't show, such as Japanese in the title of a tab.
+    pub fn fallback(
+        &self,
+    ) -> impl Fn(&egui::epaint::text::FallbackRequest<'_>) -> Option<egui::epaint::text::FontInsert> + Send + Sync + 'static {
+        let fs = Mutex::new(FontSystem::new_with_locale_and_db(self.fs.locale().into(), self.fs.db().clone()));
+        move |r| {
+            let mut fs = fs.lock().unwrap();
+            let mut buf = Buffer::new(&mut fs, Metrics::new(16.0, 20.0));
+            buf.set_text(r.cluster, &Attrs::new().family(Family::SansSerif), Shaping::Advanced, None);
+            buf.shape_until_scroll(&mut fs, false);
+            let id = buf.layout_runs().next()?.glyphs.first().filter(|g| g.glyph_id != 0)?.font_id;
+            let face = fs.db().face(id)?;
+            // egui can't draw glyphs that are pictures
+            let name = face.families.first().map(|f| f.0.clone()).filter(|n| !n.contains("Emoji"))?;
+            let (bytes, index) = fs.db().with_face_data(id, |d, i| (d.to_vec(), i))?;
+            let data = egui::FontData { index, ..egui::FontData::from_owned(bytes) };
+            Some(egui::epaint::text::FontInsert::new(&format!("{name} {}", face.post_script_name), data, vec![]))
+        }
     }
 
     pub fn monospace_family(&self) -> &str {

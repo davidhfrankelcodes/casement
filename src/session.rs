@@ -766,6 +766,11 @@ fn read_loop(mut file: File, stop: &OwnedFd, unread: Vec<u8>, term: &FairMutex<T
     let mut stopping = 0;
     loop {
         if stopping > 0 {
+            // An image can take long to arrive, and nothing of it is shown until then
+            if let Some(image) = scanner.unfinished_image() {
+                stop_sync(&mut parser);
+                return image;
+            }
             // Nothing more to read means the last sequence is complete, unless it visibly isn't
             let wait = if scanner.state == Scan::Ground { 0 } else { 50 };
             if stopping > 64 || !poll(-1, wait).0 {
@@ -955,6 +960,17 @@ enum Scan {
 }
 
 impl Scanner {
+    /// What was read of an image that isn't complete, from its beginning.
+    fn unfinished_image(&mut self) -> Option<Vec<u8>> {
+        let end: &[u8] = match self.state {
+            Scan::Sixel => b"",
+            Scan::SixelEsc => b"\x1b",
+            _ => return None,
+        };
+        self.state = Scan::Ground;
+        Some([b"\x1bP", &std::mem::take(&mut self.buf)[..], end].concat())
+    }
+
     /// What was found, with the offsets just past each.
     fn scan(&mut self, data: &[u8]) -> Vec<(usize, Found)> {
         let mut out = vec![];
@@ -1394,6 +1410,15 @@ pub mod tests {
     }
 
     #[test]
+    fn images_on_a_color_are_cut_off_by_a_narrow_window() {
+        let mut s = run(&format!("sh -c 'printf \"\\033[44m{}\\033[m\\r\\nend\"; read x'", red(160, 36)));
+        see(&s, "end");
+        s.resize(GridSize { cols: 12, rows: 10 }, (8, 16));
+        let want: Vec<_> = (0..36).map(|i| (i / 12, i as usize % 12, i as usize % 12, i as usize / 12)).collect();
+        assert_eq!(tags(&s), want);
+    }
+
+    #[test]
     fn unused_images_are_dropped() {
         let (w, h) = (1200, 1200);
         let s = run("cat");
@@ -1421,6 +1446,22 @@ pub mod tests {
         let s = moved(s);
         assert_eq!(tags(&s), before);
         assert!(pixels(&s) == was);
+    }
+
+    #[test]
+    fn moving_in_the_middle_of_an_image_loses_nothing() {
+        // Far more than is read before giving up on the end of a sequence
+        let piece = r"#1!20~\$".repeat(500);
+        let mut s = run(&format!(
+            "sh -c 'printf \"\\033P9;1q\"; i=0; while [ $i -lt 1500 ]; do i=$((i+1)); printf \"{piece}\"; done; printf \"\\033\\134\\r\\nend\"; read x'"
+        ));
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(3));
+            s = moved(s);
+            assert_eq!(s.text().trim(), "", "too late, or part of the image is shown");
+        }
+        see(&s, "end");
+        assert_eq!((s.text().trim(), tags(&s).len()), ("end", 3));
     }
 
     #[test]

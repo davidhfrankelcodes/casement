@@ -142,7 +142,7 @@ pub struct App {
     /// Keys that a program has seen go down, and should see come up.
     down: HashSet<KeyCode>,
     focus_mode: bool,
-    on_top: bool,
+    pub on_top: bool,
     style_key: String,
     title: String,
     /// For a window that is opening where it was last time.
@@ -690,12 +690,16 @@ impl App {
     }
 
     pub fn apply_settings(&mut self, ctx: &egui::Context, new: Settings) {
+        let on_top = new.globals.always_on_top;
+        // Unless the setting itself has changed, what was toggled since stays
+        if on_top != self.settings.globals.always_on_top {
+            self.on_top = on_top;
+            self.apply_level(ctx);
+        }
         self.settings = new;
         self.forget_unwanted();
         self.images.clear();
         self.icons_for = 0.0;
-        self.on_top = self.settings.globals.always_on_top;
-        self.apply_level(ctx);
         for t in &mut self.tabs {
             for p in t.panes.values_mut() {
                 if let Some(np) = self.settings.find_profile(&p.profile.guid) {
@@ -1133,4 +1137,5 @@ fn install_fonts(ctx: &egui::Context, e: &Engine) {
         f.families.entry(egui::FontFamily::Proportional).or_default().push("term".into());
     }
     ctx.set_fonts(f);
+    ctx.add_font_provider(Arc::new(e.fallback()));
 }
