@@ -199,8 +199,11 @@ The UI tests render through Vulkan. Without a GPU, install a software driver
 `cargo clippy` with warnings as errors, the tests, and `cargo deny` on every pull request.
 
 To release, set `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, commit,
-then push a matching tag such as `v0.3.0`. GitHub Actions tests, builds and publishes it.
+then push a matching tag such as `v0.4.0`. GitHub Actions tests, builds and publishes it.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The built-in settings and color schemes are partly from
+[Windows Terminal](https://github.com/microsoft/terminal), also MIT ([notice](licenses/windows-terminal.txt)).
+Release downloads list the licenses of everything built in, in `share/doc/sashlight/THIRD-PARTY-LICENSES.txt`;
+`licenses/collect.py` makes that file.

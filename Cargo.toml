@@ -1,6 +1,6 @@
 [package]
 name = "sashlight"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "A Linux terminal emulator with the Windows Terminal experience: settings.json, settings UI, tabs, panes and a command palette"
 license = "MIT"
